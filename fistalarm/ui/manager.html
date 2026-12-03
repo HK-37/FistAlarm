@@ -107,7 +107,10 @@
     border: 1px solid var(--border);
     border-radius: 12px;
     padding: 24px;
-    width: 420px;
+    width: 460px;
+    /* 加了素材设置后表单变长,小窗口里要能滚动,不能把按钮顶出屏幕 */
+    max-height: 88vh;
+    overflow-y: auto;
   }
   #form h2 { font-size: 16px; margin-bottom: 18px; font-weight: 600; }
 
@@ -148,6 +151,38 @@
   #error { color: var(--accent); font-size: 13px; min-height: 18px; margin-bottom: 8px; }
 
   .form-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+  /* 素材/时机这类"选项组"用胶囊按钮,和星期的写法保持一致 */
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chips label {
+    display: flex; align-items: center; gap: 5px;
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--ink);
+    font-size: 13px;
+    cursor: pointer;
+    margin: 0;
+  }
+  .chips input { accent-color: var(--accent); }
+  .chips label:has(input:checked) {
+    border-color: var(--accent);
+    background: rgba(255, 77, 61, 0.16);
+  }
+  .chips label[hidden] { display: none; }
+  .hint-line { font-size: 12px; color: var(--ink-dim); margin-top: 6px; }
+
+  /* 备注列里的小标记,一眼看出这条闹钟的提醒方式 */
+  .tag {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--ink-dim);
+    vertical-align: 1px;
+  }
 </style>
 </head>
 <body>
@@ -258,8 +293,47 @@
       </div>
 
       <div class="field">
-        <label for="f-message">备注（会显示在碎屏动画上）</label>
+        <label for="f-message" id="f-message-label">备注（会显示在碎屏动画上）</label>
         <input type="text" id="f-message" maxlength="40" placeholder="例如：改起来开会了">
+      </div>
+
+      <!-- 提醒方式:碎屏动画 / 图片 / 视频 -->
+      <div class="field">
+        <label>提醒方式</label>
+        <div class="chips" id="mode-chips">
+          <label><input type="radio" name="mode" value="shatter" checked> 碎屏动画</label>
+          <label><input type="radio" name="mode" value="image"> 图片</label>
+          <label><input type="radio" name="mode" value="video"> 视频</label>
+        </div>
+      </div>
+
+      <!-- 素材:只有选了图片/视频才显示 -->
+      <div class="field" id="media-field" hidden>
+        <label>素材</label>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <button type="button" id="btn-pick-media">选择文件…</button>
+          <span id="media-name" style="color:var(--ink-dim);font-size:13px">还没有选择文件</span>
+        </div>
+        <div class="hint-line" id="media-hint">图片支持 jpg / png / gif / webp，视频支持 mp4 / webm，单个文件不超过 500 MB。</div>
+      </div>
+
+      <!-- 文字出现时机:素材模式下才显示 -->
+      <div class="field" id="timing-field" hidden>
+        <label>文字出现时机</label>
+        <div class="chips" id="timing-chips">
+          <label><input type="radio" name="timing" value="immediate"> 立即</label>
+          <label><input type="radio" name="timing" value="delay"> 延迟</label>
+          <label id="timing-after-video-label"><input type="radio" name="timing" value="after_video"> 视频播完后</label>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;margin-top:8px" id="delay-row">
+          <span style="color:var(--ink-dim)">延迟</span>
+          <input type="number" id="f-delay" min="0" max="60" step="1" value="2" style="width:80px">
+          <span style="color:var(--ink-dim)">秒后出现</span>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;margin-top:10px;cursor:pointer"
+               id="mute-row">
+          <input type="checkbox" id="f-muted"> <span>视频静音播放</span>
+        </label>
       </div>
 
       <div class="form-actions">
@@ -331,10 +405,13 @@ async function refresh() {
     if (!alarm.enabled) tr.classList.add("disabled");
 
     const weekdays = (alarm.weekdays || []).map((d) => WEEKDAY_NAMES[d]).join("、");
+    const modeTag = alarm.mode === "image" ? "图片"
+      : alarm.mode === "video" ? "视频"
+      : "";
     tr.innerHTML = `
       <td class="time">${escapeHtml(alarm.time)}</td>
       <td>${escapeHtml(alarm.repeat_label || alarm.repeat)}</td>
-      <td>${escapeHtml(alarm.message || "—")}</td>
+      <td>${escapeHtml(alarm.message || "—")}${modeTag ? `<span class="tag">${modeTag}</span>` : ""}</td>
       <td>${escapeHtml(alarm.next_at || "—")}</td>
       <td>
         <input type="checkbox" ${alarm.enabled ? "checked" : ""} data-toggle="${alarm.id}">
@@ -417,7 +494,79 @@ function syncFields() {
   document.getElementById("f-time-label").textContent =
     kind === "interval" ? "开始时间" : "时间";
   if (kind === "interval") syncIntervalHighlight();
+  syncModeFields();
 }
+
+/* --------------------------- 提醒方式 / 素材 --------------------------- */
+
+// 当前表单里已选中的素材文件名。选择文件后由后端返回,
+// 保存时随 payload 一起提交,后端只认这个文件名。
+let pickedMediaFile = null;
+
+function currentMode() {
+  const checked = document.querySelector('input[name="mode"]:checked');
+  return checked ? checked.value : "shatter";
+}
+
+function currentTiming() {
+  const checked = document.querySelector('input[name="timing"]:checked');
+  return checked ? checked.value : "immediate";
+}
+
+function syncModeFields() {
+  const mode = currentMode();
+  const isMedia = mode !== "shatter";
+
+  document.getElementById("media-field").hidden = !isMedia;
+  document.getElementById("timing-field").hidden = !isMedia;
+  document.getElementById("mute-row").hidden = mode !== "video";
+  document.getElementById("timing-after-video-label").hidden = mode !== "video";
+  document.getElementById("delay-row").hidden = currentTiming() !== "delay";
+  document.getElementById("f-message-label").textContent = isMedia
+    ? "备注（会叠在画面上）"
+    : "备注（会显示在碎屏动画上）";
+
+  if (!isMedia) {
+    pickedMediaFile = null;
+    document.getElementById("media-name").textContent = "还没有选择文件";
+    document.querySelector('input[name="timing"][value="immediate"]').checked = true;
+  }
+
+  // 视频模式切到「图片」时,「视频播完后」这个选项已经不存在了,
+  // 不换掉的话会提交一个非法组合(后端会拒绝,但没必要让用户看到报错)
+  if (mode !== "video" && currentTiming() === "after_video") {
+    document.querySelector('input[name="timing"][value="immediate"]').checked = true;
+  }
+}
+
+document.querySelectorAll('input[name="mode"]').forEach((radio) => {
+  radio.addEventListener("change", () => {
+    // 切模式时旧素材多半格式对不上,清掉让用户重选
+    pickedMediaFile = null;
+    document.getElementById("media-name").textContent = "还没有选择文件";
+    syncModeFields();
+  });
+});
+
+document.querySelectorAll('input[name="timing"]').forEach((radio) => {
+  radio.addEventListener("change", syncModeFields);
+});
+
+document.getElementById("btn-pick-media").addEventListener("click", async () => {
+  const mode = currentMode();
+  if (mode === "shatter") return;
+  document.getElementById("status").textContent = "请在弹出的窗口里选择文件…";
+  const result = await pywebview.api.choose_media(mode);
+  if (result.ok && result.file) {
+    pickedMediaFile = result.file;
+    document.getElementById("media-name").textContent = "已选：" + result.file;
+    document.getElementById("status").textContent = "素材已导入";
+  } else if (result.ok && result.cancelled) {
+    document.getElementById("status").textContent = "已取消";
+  } else {
+    document.getElementById("status").textContent = result.error || "选择失败";
+  }
+});
 
 // 结束时间单选:选"指定"才启用那个 time 输入
 document.querySelectorAll('input[name="end-mode"]').forEach((radio) => {
@@ -442,6 +591,13 @@ function openForm(alarmId) {
   document.querySelector('input[name="end-mode"][value="none"]').checked = true;
   document.getElementById("f-end").value = "18:00";
   document.getElementById("f-end").disabled = true;
+  // 提醒方式回到默认:碎屏动画,不选素材、不延迟
+  document.querySelector('input[name="mode"][value="shatter"]').checked = true;
+  document.querySelector('input[name="timing"][value="immediate"]').checked = true;
+  document.getElementById("f-delay").value = 2;
+  document.getElementById("f-muted").checked = false;
+  pickedMediaFile = null;
+  document.getElementById("media-name").textContent = "还没有选择文件";
   syncFields();
 
   if (editingId) {
@@ -471,6 +627,20 @@ async function fillForm(alarmId) {
     document.querySelector('input[name="end-mode"][value="none"]').checked = true;
     document.getElementById("f-end").disabled = true;
   }
+
+  // 提醒方式与素材
+  const mode = alarm.mode || "shatter";
+  document.querySelector(`input[name="mode"][value="${mode}"]`).checked = true;
+  pickedMediaFile = alarm.media_file || null;
+  document.getElementById("media-name").textContent = pickedMediaFile
+    ? "已选：" + pickedMediaFile
+    : "还没有选择文件";
+  const timing = alarm.text_timing || (mode === "video" ? "after_video" : "immediate");
+  const timingRadio = document.querySelector(`input[name="timing"][value="${timing}"]`);
+  if (timingRadio) timingRadio.checked = true;
+  document.getElementById("f-delay").value = alarm.text_delay_seconds ?? 2;
+  document.getElementById("f-muted").checked = !!alarm.muted;
+
   syncFields();
 }
 
@@ -493,6 +663,20 @@ form.addEventListener("submit", async (event) => {
     enabled: true,
   };
   if (editingId) payload.id = editingId;
+
+  // 提醒方式:默认碎屏,选了素材才带这几个字段
+  const mode = currentMode();
+  if (mode !== "shatter") {
+    if (!pickedMediaFile) {
+      errorEl.textContent = "请先选择要播放的图片或视频";
+      return;
+    }
+    payload.mode = mode;
+    payload.media_file = pickedMediaFile;
+    payload.text_timing = currentTiming();
+    payload.text_delay_seconds = Number(document.getElementById("f-delay").value) || 0;
+    payload.muted = document.getElementById("f-muted").checked;
+  }
   if (kind === "custom") {
     payload.weekdays = Array.from(weekdaysEl.querySelectorAll("input:checked"))
       .map((box) => Number(box.value));

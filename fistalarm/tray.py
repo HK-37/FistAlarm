@@ -138,20 +138,14 @@ class TrayApp:
         player.launch_manager()
 
     def test_strike(self) -> None:
-        """立刻试播一次动画,用来调效果。"""
-        from . import capture, player
+        """立刻试播一次动画,用来调效果。多屏时每块屏都会播。"""
+        from . import player
 
-        shot: Path | None = None
-        try:
-            shot = capture.capture_primary_screen(
-                self.store.path.parent / "shots" / "preview.png"
-            )
-        except capture.CaptureError:
-            shot = None
-        # 试播用全局默认文案与停留时长,让你看到真实触发时的样子
-        player.run_strike(
-            self.store.default_message, shot, hold_seconds=self.store.fist_hold_seconds
+        data_dir = self.store.path.parent
+        plan = player.build_preview_plan(
+            self.store.default_message, self.store.fist_hold_seconds, data_dir
         )
+        player.run_plan(plan, data_dir / "shots" / "preview-plan.json")
 
     def upcoming_text(self) -> str:
         """托盘菜单里显示的"接下来"。"""

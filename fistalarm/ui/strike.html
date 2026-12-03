@@ -12,6 +12,8 @@
     --accent: #ff4d3d;
     --panel: rgba(12, 16, 22, 0.86);
     --border: rgba(255, 255, 255, 0.14);
+    /* 文字压在素材上时的遮罩浓度。改这一处就能整体调深浅。 */
+    --scrim: rgba(0, 0, 0, 0.45);
   }
 
   * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -26,13 +28,43 @@
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   }
 
-  #stage { position: fixed; inset: 0; }
+  #stage { position: fixed; inset: 0; z-index: 0; }
+
+  /* 素材层:图片/视频。lie 在画布之上、文字之下 */
+  #media {
+    position: fixed; inset: 0;
+    z-index: 1;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+  }
+  #media.show { display: flex; }
+  #media img, #media video {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+  }
+
+  /* 文字出现时整屏轻度变暗,保证叠在亮画面上也看得清 */
+  #scrim {
+    position: fixed; inset: 0;
+    z-index: 2;
+    background: var(--scrim);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 420ms ease-out;
+  }
+  #scrim.visible { opacity: 1; }
 
   #flash {
     position: fixed; inset: 0;
     background: #fff;
     opacity: 0;
     pointer-events: none;
+    z-index: 3;
   }
 
   /* 提醒文字层:碎裂动画播完后才出现 */
@@ -111,6 +143,8 @@
 </head>
 <body>
   <canvas id="stage"></canvas>
+  <div id="media"></div>
+  <div id="scrim"></div>
   <div id="flash"></div>
 
   <div id="notice">
@@ -159,6 +193,11 @@ const noticeEl = document.getElementById("notice");
 const messageEl = document.getElementById("message");
 const badgeEl = document.getElementById("time-badge");
 const hintEl = document.getElementById("hint");
+const mediaEl = document.getElementById("media");
+const scrimEl = document.getElementById("scrim");
+
+let role = "primary";        // primary / secondary(副屏只出文字,不带按钮)
+let mode = "shatter";        // shatter / image / video
 
 let W = 0, H = 0, DPR = 1;
 let baseImage = null;        // 截图(或纯黑降级)
@@ -179,6 +218,9 @@ let fistImageReady = false;
   img.src = "assets/fist.png";
 })();
 
+// 是否显示砸屏动画。素材模式下画布完全停掉,省得在素材底下空转渲染。
+let shatterEnabled = true;
+
 /* ---------------------------- 初始化 ---------------------------- */
 
 // 页面端计时回传:把关键节点耗时写进 player.log,定位"黑屏几秒才出拳头"卡在哪。
@@ -191,37 +233,173 @@ function plog(msg) {
   } catch (e) { /* 忽略 */ }
 }
 
-window.__fistalarm_init = function (shotUrl, message, holdSeconds) {
+/**
+ * 单一入口。config 由 Python 端传一个对象进来(JSON):
+ *   shotUrl       desktop screenshot (shatter only)
+ *   message       reminder text
+ *   holdSeconds   fist hold duration
+ *   role          "primary" | "secondary"
+ *   mode          "shatter" | "image" | "video"
+ *   mediaUrl      image/video URL (primary screen only)
+ *   timing        "immediate" | "delay" | "after_video"
+ *   delaySeconds  seconds, for timing === "delay"
+ *   muted         video muted
+ */
+window.__fistalarm_init = function (config) {
+  config = config || {};
   plog("init 开始");
+
+  role = config.role === "secondary" ? "secondary" : "primary";
+  mode = config.mode || "shatter";
+  // 素材模式:副屏既没有素材也不该重播砸屏(主屏在砸,副屏跟着砸会很吵)。
+  // 副屏的职责只有「黑底 + 等主屏通知出文字」。
+  const isMediaMode = mode !== "shatter";
+  shatterEnabled = !isMediaMode;
+
+  // 副屏没有按钮,也不该被 Esc 以外的关闭入口打扰;文字和主屏一致
+  if (role === "secondary") {
+    document.getElementById("actions").style.display = "none";
+    hintEl.style.display = "none";
+  }
+
   // holdSeconds:拳头停留时长(秒),来自配置。限定 1~3 秒;非法值则保持默认 2 秒。
-  const hold = Number(holdSeconds);
+  const hold = Number(config.holdSeconds);
   if (Number.isFinite(hold) && hold > 0) {
     holdMs = clamp(hold, 1, 3) * 1000;
   }
   // message 一定由调用方给到最终要显示的文案(空备注已在 Python 侧回退为默认文案)。
   // 这里只兜底极端情况:万一真的传了空,给一句话,不留白屏。
-  const text = (message && message.trim()) || "时间到";
+  const text = (config.message && config.message.trim()) || "时间到";
   messageEl.textContent = text;
   const now = new Date();
   badgeEl.textContent = String(now.getHours()).padStart(2, "0") + ":" +
                         String(now.getMinutes()).padStart(2, "0");
 
+  resize();
+
+  if (!shatterEnabled) {
+    // 页面一加载动画循环就开始了,init 到来前可能已画出几帧拳头。
+    // 素材模式下把画布抹成纯黑,免得副屏/素材底下残留半只拳头。
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+    flashEl.style.opacity = "0";
+
+    if (config.mediaUrl) {
+      startMedia(config);
+    } else if (role === "primary" && isMediaMode) {
+      // 主屏素材地址为空(文件丢了):黑底直接出文字,别让用户对着黑屏等
+      onMediaFailed(config);
+    }
+    // 副屏:什么都不做,等主屏通过 api.notice_shown() 通知出文字
+    return;
+  }
+
+  // ---- 碎屏模式 ----
   // 命中点:屏幕正中——拳头正对屏幕中心砸下
   cfg.impact.x = W * 0.5;
   cfg.impact.y = H * 0.5;
 
-  if (shotUrl) {
+  if (config.shotUrl) {
     const img = new Image();
     img.onload = () => { plog("桌面截图加载完"); baseImage = img; buildShards(); };
     // 图挂了也要能播——降级纯黑,不能卡在加载态
     img.onerror = () => { plog("截图加载失败,降级纯黑"); baseImage = null; buildShards(); };
-    img.src = shotUrl;
+    img.src = config.shotUrl;
   } else {
     buildShards();
   }
-
-  resize();
 };
+
+/* --------------------------- 素材模式 --------------------------- */
+
+// 素材模式下文字出现的计时句柄。副屏由主屏通过 api.notice_shown() 统一通知。
+let mediaTimer = null;
+
+function startMedia(config) {
+  plog(`素材模式 mode=${mode} timing=${config.timing}`);
+  const isVideo = mode === "video";
+  const node = document.createElement(isVideo ? "video" : "img");
+  node.src = config.mediaUrl;
+
+  if (isVideo) {
+    node.muted = !!config.muted;
+    node.playsInline = true;
+    // 播完停在最后一帧,不循环:一直动反而会分散注意力
+    node.loop = false;
+    node.addEventListener("ended", () => {
+      plog("视频播完");
+      if (config.timing === "after_video" && role === "primary") {
+        // 主屏负责"时间到了"这个判断,再由播放器通知副屏一起出文字
+        notifyNotice();
+      }
+    });
+    node.addEventListener("error", () => {
+      plog("视频加载失败,退回纯黑 + 文字");
+      onMediaFailed(config);
+    });
+    node.addEventListener("loadeddata", () => {
+      node.play().catch((err) => {
+        // 极少数机器上策略更严:退回静音播放,画面照常
+        plog(`有声播放被拦截(${err && err.name}),改为静音播放`);
+        node.muted = true;
+        node.play().catch(() => onMediaFailed(config));
+      });
+    });
+  } else {
+    node.addEventListener("error", () => {
+      plog("图片加载失败,退回纯黑 + 文字");
+      onMediaFailed(config);
+    });
+  }
+
+  mediaEl.classList.add("show");
+  mediaEl.appendChild(node);
+
+  if (!isVideo) {
+    // 图片没有"播完"的概念,按时间出文字
+    scheduleText(config);
+  }
+}
+
+function scheduleText(config) {
+  if (role !== "primary") {
+    // 副屏等主屏通知,避免两边计时各自漂移
+    return;
+  }
+  if (config.timing === "immediate") {
+    notifyNotice();
+  } else if (config.timing === "delay") {
+    const seconds = Number(config.delaySeconds);
+    const ms = (Number.isFinite(seconds) && seconds > 0 ? seconds : 0) * 1000;
+    mediaTimer = setTimeout(notifyNotice, ms);
+  }
+  // after_video 由视频的 ended 事件触发
+}
+
+function notifyNotice() {
+  showNotice();
+  // 让副屏也出文字。副屏自己不认识视频,所以这个判断只在主屏做。
+  try {
+    if (window.pywebview && pywebview.api && pywebview.api.notice_shown) {
+      pywebview.api.notice_shown();
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+function onMediaFailed(config) {
+  plog("素材不可用,只显示文字");
+  mediaEl.innerHTML = "";
+  mediaEl.classList.remove("show");
+  document.getElementById("stage").style.background = "#05070a";
+  if (role === "primary" && !noticeShown) {
+    // 已经过了预期时间就直接出,不要让用户对着黑屏等
+    const waitMs = config.timing === "delay"
+      ? Math.min(Number(config.delaySeconds) || 0, 3) * 1000
+      : 0;
+    setTimeout(notifyNotice, waitMs);
+  }
+}
 
 function resize() {
   DPR = window.devicePixelRatio || 1;
@@ -236,7 +414,7 @@ function resize() {
 
 window.addEventListener("resize", () => {
   resize();
-  if (baseImage) buildShards();
+  if (shatterEnabled && baseImage) buildShards();
 });
 
 /* ------------------------- 碎片生成(Voronoi) ------------------------- */
@@ -351,6 +529,8 @@ const RETRACT_MS = 900;
 const FIST_MAX_SCALE = 1.45;
 
 function frame(now) {
+  if (!shatterEnabled) return;  // 素材模式:画布停掉,不再逐帧重绘
+
   const t = now - startedAt;
   if (!window.__firstFrameLogged) { window.__firstFrameLogged = true; plog("首帧渲染"); }
 
@@ -398,7 +578,6 @@ function frame(now) {
 
   requestAnimationFrame(frame);
 }
-
 function drawWholeScreen() {
   if (baseImage) {
     ctx.drawImage(baseImage, 0, 0, W, H);
@@ -693,13 +872,24 @@ function drawFistShape(shadowOnly) {
 /* --------------------------- 提醒文字层 --------------------------- */
 
 function showNotice() {
+  if (noticeShown) return;
   noticeShown = true;
+  // 素材模式下文字压在画面上,整屏轻度变暗保证可读。
+  // 碎屏模式本来就是黑底,不需要遮罩。
+  if (mode !== "shatter" && mediaEl.classList.contains("show")) {
+    scrimEl.classList.add("visible");
+  }
   noticeEl.classList.add("show");
   // 下一帧再加 visible,让 transition 生效
   requestAnimationFrame(() => noticeEl.classList.add("visible"));
   hintEl.classList.add("visible");
   document.body.style.cursor = "auto";
 }
+
+// 副屏等主屏的「视频播完」信号时,由播放器调用这个函数。
+window.__fistalarm_show_notice = function () {
+  showNotice();
+};
 
 document.getElementById("btn-close").addEventListener("click", () => {
   pywebview.api.close_window();
@@ -725,7 +915,8 @@ document.querySelector("[data-replay]").addEventListener("click", () => {
 
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-// 主屏尺寸拿到之前先按窗口初值铺一次,避免首帧空白
+// 主屏尺寸拿到之前先按窗口初值铺一次,避免首帧空白。
+// 素材模式下 __fistalarm_init 会把 shatterEnabled 置 false,frame 自己会退出。
 resize();
 buildShards();
 requestAnimationFrame(frame);

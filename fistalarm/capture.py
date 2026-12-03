@@ -8,9 +8,60 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .screens import CaptureShot
+
 
 class CaptureError(RuntimeError):
     """截图失败。调用方应降级为纯黑背景,而不是取消本次提醒。"""
+
+
+def capture_all_screens(dest_dir: Path) -> list[CaptureShot]:
+    """把每块屏各截一张,返回每块屏的位置与图片路径。
+
+    两种失败要区分:
+    - 整体失败(mss 没装、没有显示器)→ 抛 CaptureError,调用方降级纯黑;
+    - 单块屏失败(某块屏正在全屏独占之类)→ 那块保 path=None,其余照常。
+      不能因为一块屏截不到就让所有屏都没画面。
+    """
+    try:
+        import mss  # type: ignore[import-untyped]
+        import mss.tools  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise CaptureError("未安装 mss,无法截屏") from exc
+
+    dest_dir = Path(dest_dir)
+    try:
+        with mss.mss() as sct:
+            # monitors[0] 是所有显示器的合并区域,从 [1] 开始才是真正的屏
+            monitors = list(sct.monitors[1:])
+            if not monitors:
+                raise CaptureError("没有检测到可用显示器")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+
+            shots: list[CaptureShot] = []
+            for index, monitor in enumerate(monitors):
+                path: Path | None = None
+                try:
+                    shot = sct.grab(monitor)
+                    path = dest_dir / f"screen-{index}.png"
+                    mss.tools.to_png(shot.rgb, shot.size, output=str(path))
+                except Exception:
+                    path = None  # 单块屏失败,不拖垮其他屏
+                shots.append(
+                    CaptureShot(
+                        left=int(monitor.get("left", 0)),
+                        top=int(monitor.get("top", 0)),
+                        width=int(monitor.get("width", 0)),
+                        height=int(monitor.get("height", 0)),
+                        is_primary=bool(monitor.get("is_primary", index == 0)),
+                        path=path,
+                    )
+                )
+            return shots
+    except CaptureError:
+        raise
+    except Exception as exc:  # 驱动的各种失败都归到这一类
+        raise CaptureError(f"截屏失败：{exc}") from exc
 
 
 def capture_primary_screen(dest: Path) -> Path:

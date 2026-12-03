@@ -13,6 +13,8 @@
   - **固定时间点**——每天 / 工作日 / 自选星期 / 仅一次。
   - **每隔一段时间(久坐提醒)**——从一个开始时间起,每隔 N 分钟提醒一次,可设结束时间(当天到点停、次日再来)。
 - **对表计时,不靠 sleep**——电脑睡眠唤醒后不会漏掉闹钟。
+- **扩展屏全覆盖**——接了几块显示器就开几个全屏窗口,每块屏各自截图、各自被砸碎。提醒文字每块屏都显示,「知道了」按钮只在主屏;在任意一块屏按 Esc,所有屏一起关闭。
+- **可以换成自己的图片/视频**——每条闹钟可单独选「碎屏动画 / 图片 / 视频」。选了素材就不播拳头,直接全屏展示素材,文字可设为立即出现、延迟 N 秒出现,或视频播完后出现(视频默认有声,可勾静音;播完停在最后一帧)。素材文件会拷一份进数据目录,原文件挪走了也照样能播;素材丢了自动退回碎屏动画,闹钟照样响。
 - **提醒文案、拳头停留时长都可配**——在管理界面里改,改完即时生效。
 - **截图失败也能响**——全屏独占程序等场景截不到图时,自动降级为纯黑背景,提醒照常。
 - **托盘常驻**——托盘菜单能看"接下来要响的几条"、开管理界面、试播。
@@ -66,6 +68,7 @@ python -m PyInstaller FistAlarm.spec --noconfirm
 | 播放日志 | `%APPDATA%\FistAlarm\player.log` |
 | 托盘日志(检查更新等) | `%APPDATA%\FistAlarm\tray.log` |
 | 截图缓存 | `%APPDATA%\FistAlarm\shots\` |
+| 闹钟用的图片/视频 | `%APPDATA%\FistAlarm\media\`(没有闹钟引用的文件会在保存时自动清掉) |
 
 `alarms.json` 是可读的 JSON,可以直接手改。文件损坏时程序不会静默覆盖,而是改名成
 `alarms.json.bak-<时间戳>` 保留下来,再以空列表启动——闹钟不会因为一次解析错误就永久消失。
@@ -77,21 +80,23 @@ fistalarm/
 ├── models.py         闹钟的数据结构(不含计算)
 ├── schedule.py       纯计算:下一次什么时候响(整个程序最容易出错的地方)
 ├── store.py          持久化:原子写 + 坏文件备份 + 全局配置(默认文案/停留时长)
-├── capture.py        截屏(唯一依赖 mss 的地方,失败要能降级)
-├── player.py         拉起播放器子进程 / 管理窗口子进程,读退出码
-├── runner.py         编排:对表 → 截图 → 播放
+├── capture.py        截屏(唯一依赖 mss 的地方,每块屏各截一张,失败要能降级)
+├── screens.py        多屏配对:截图和窗口按位置排序后一一对应(纯计算)
+├── media.py          用户素材:拷进数据目录、识别格式、清理没人用的文件
+├── player.py         播放计划(StrikePlan)+ 拉起播放器子进程 / 管理窗口子进程,读退出码
+├── runner.py         编排:对表 → 拼播放计划(截图或素材)→ 播放
 ├── tray.py           托盘常驻(后台线程跑调度,文件变了就重新读盘)
 ├── updater.py        检查更新(读 GitHub releases/latest 的跳转地址,和本地版本比较)
-├── strike_player.py  动画播放器:全屏窗口 + WebView2
+├── strike_player.py  播放器:每块屏一个全屏窗口 + WebView2,任一屏关闭即全部关闭
 ├── procutil.py       进程工具:单实例锁等
 ├── autostart.py      开机自启(读写当前用户注册表 Run 键)
 ├── paths.py          资源路径(兼容源码运行与 PyInstaller 打包)
 ├── ui/
-│   ├── strike.html     碎屏动画(Voronoi 切割 + Canvas)
+│   ├── strike.html     提醒页面:碎屏动画(Voronoi 切割 + Canvas)/ 图片 / 视频
 │   ├── manager.py      管理窗口的 Python 侧(独立进程)
 │   └── manager.html    管理页面
 │   └── assets/fist.png 拳头素材
-└── __main__.py       入口:按参数分发(托盘 / --strike 播放 / --manage 管理)
+└── __main__.py       入口:按参数分发(托盘 / --strike-plan 按计划播放 / --strike 手动调试 / --manage 管理)
 ```
 
 **分层原则**:`models / schedule / store / capture / player / runner` 是逻辑层,

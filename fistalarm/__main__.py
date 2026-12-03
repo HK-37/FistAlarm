@@ -33,6 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="播放碎屏动画后退出(托盘端内部调用)",
     )
     parser.add_argument("--shot", metavar="图片路径", help="碎屏动画要用的桌面截图")
+    parser.add_argument(
+        "--strike-plan",
+        metavar="计划文件",
+        default=None,
+        help="按 JSON 计划播放(托盘端内部调用;多屏和素材都走这个)",
+    )
     parser.add_argument("--hold", metavar="秒", type=float, default=None,
                         help="拳头停留秒数(配合 --strike,1~3)")
     parser.add_argument("--test", action="store_true", help="立刻试播一次动画")
@@ -58,12 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.strike_plan is not None:
+        return _run_strike_plan(Path(args.strike_plan))
     if args.strike is not None:
         return _run_strike(
             args.strike, Path(args.shot) if args.shot else None, args.hold
         )
     if args.test:
-        return _run_strike(_default_message(), _try_capture(), _default_hold())
+        return _run_preview()
     if args.manage:
         return _run_manage()
     if args.check_update:
@@ -89,6 +97,23 @@ def _try_capture() -> Path | None:
         return None
 
 
+def _run_preview() -> int:
+    """试播:按当前所有屏截一张,播一次碎屏动画。"""
+    from . import player
+
+    store = AlarmStore()
+    store.load()
+    data_dir = store.path.parent
+    try:
+        plan = player.build_preview_plan(
+            store.default_message, store.fist_hold_seconds, data_dir
+        )
+        return player.run_plan(plan, data_dir / "shots" / "preview-plan.json").returncode
+    except Exception as exc:
+        print(f"[FistAlarm] 试播失败：{exc}", file=sys.stderr)
+        return EXIT_CLOSED
+
+
 def _default_message() -> str:
     """读全局默认文案(试播时用),读不到就用出厂值。"""
     store = AlarmStore()
@@ -101,6 +126,23 @@ def _default_hold() -> float:
     store = AlarmStore()
     store.load()
     return store.fist_hold_seconds
+
+
+def _run_strike_plan(plan_path: Path) -> int:
+    """按计划文件播放。任何异常都降级成"正常关闭",不让托盘端看到崩溃。"""
+    from . import player, strike_player
+
+    try:
+        plan = player.StrikePlan.load(plan_path)
+    except Exception as exc:
+        print(f"[FistAlarm] 读取播放计划失败：{exc}", file=sys.stderr)
+        return EXIT_CLOSED
+
+    try:
+        return strike_player.play_plan(plan)
+    except Exception as exc:
+        print(f"[FistAlarm] 播放提醒失败：{exc}", file=sys.stderr)
+        return EXIT_CLOSED
 
 
 def _run_strike(message: str, shot: Path | None, hold: float | None = None) -> int:

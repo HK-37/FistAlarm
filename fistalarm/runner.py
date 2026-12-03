@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import capture, player
-from .models import Alarm, RepeatKind
+from .models import Alarm, RepeatKind, StrikeMode
+from .player import PlanScreen, StrikePlan
 from .schedule import (
     clear_snooze,
     is_due,
@@ -29,6 +30,7 @@ from .schedule import (
     previous_occurrence,
     snooze,
 )
+from .screens import CaptureShot
 from .store import AlarmStore
 
 # 程序启动/唤醒时,允许补响多久之内错过的闹钟
@@ -42,8 +44,8 @@ TICK_SECONDS = 1.0
 class RunnerHooks:
     """可注入的副作用。默认真实实现,测试传假实现。"""
 
-    capture_screen: Callable[[Path], Path] = capture.capture_primary_screen
-    play_strike: Callable[..., player.StrikeResult] = player.run_strike
+    capture_screens: Callable[[Path], list[CaptureShot]] = capture.capture_all_screens
+    play_plan: Callable[..., player.StrikeResult] = player.run_plan
     now: Callable[[], datetime] = datetime.now
     sleep: Callable[[float], None] = time_module.sleep
     # 每次触发后回调,供界面刷新;参数是刚触发的闹钟
@@ -113,24 +115,12 @@ class Runner:
         return fired
 
     def _fire(self, alarm: Alarm, now: datetime) -> None:
-        """触发一条闹钟:截屏 → 播放器 → 处理结果。"""
+        """触发一条闹钟:拼播放计划(截图)→ 播放器 → 处理结果。"""
         self.stats.fired_count += 1
 
-        shot: Path | None = None
-        try:
-            shot = self.hooks.capture_screen(self._shot_path(alarm, now))
-        except capture.CaptureError as exc:
-            # 截图失败不该取消提醒——降级成纯黑背景继续播
-            self.stats.capture_failures += 1
-            self._error(f"截屏失败,将用纯黑背景播放：{exc}")
-            shot = None
-
-        # hold 必须用关键字传:run_strike 的签名是 (message, shot, timeout, hold_seconds),
-        # 第三个位置参数是 timeout 不是 hold。之前用位置传把停留时长喂给了 timeout,
-        # 导致自动触发 hold=None、动画节奏和试播不一致(实锤过)。
-        result = self.hooks.play_strike(
-            self.store.message_for(alarm), shot, hold_seconds=self.store.fist_hold_seconds
-        )
+        plan = self.build_plan(alarm, now)
+        plan_path = self._plan_path(alarm, now)
+        result = self.hooks.play_plan(plan, plan_path)
 
         if result.failed:
             self.stats.failed_alarms.append(alarm.id)
@@ -146,13 +136,66 @@ class Runner:
         if self.hooks.on_fired is not None:
             self.hooks.on_fired(alarm)
 
+    def build_plan(self, alarm: Alarm, now: datetime) -> StrikePlan:
+        """把一条闹钟翻译成播放计划。截图失败只影响背景,不影响提醒本身。"""
+        mode = str(alarm.mode)
+        media_path: Path | None = None
+
+        if alarm.mode is not StrikeMode.SHATTER:
+            candidate = self.store.path.parent / "media" / (alarm.media_file or "")
+            if alarm.media_file and candidate.exists():
+                media_path = candidate
+            else:
+                # 素材不见了(被手动删掉/数据目录被清):退回砸屏动画,
+                # 宁可提醒样子变了,也不能让闹钟不响。
+                self._error(f"素材文件不存在,本次改用碎屏动画：{alarm.media_file}")
+                mode = "shatter"
+
+        plan = StrikePlan(
+            message=self.store.message_for(alarm),
+            hold_seconds=self.store.fist_hold_seconds,
+            mode=mode,
+            media_path=media_path,
+            text_timing=str(alarm.text_timing or "immediate"),
+            text_delay_seconds=float(alarm.text_delay_seconds or 0.0),
+            muted=bool(alarm.muted),
+        )
+
+        if mode != "shatter":
+            # 素材模式不需要截图,省一次全屏抓取
+            plan.screens = [PlanScreen(shot_path=None, primary=True)]
+            return plan
+
+        try:
+            shots = self.hooks.capture_screens(self._shot_dir(now, alarm))
+        except capture.CaptureError as exc:
+            # 截图失败不该取消提醒——降级成纯黑背景继续播
+            self.stats.capture_failures += 1
+            self._error(f"截屏失败,将用纯黑背景播放：{exc}")
+            shots = []
+
+        plan.screens = [
+            PlanScreen(
+                shot_path=shot.path,
+                primary=shot.is_primary,
+                left=shot.left,
+                top=shot.top,
+            )
+            for shot in shots
+        ]
+        return plan
+
     def _advance_once(self, alarm: Alarm) -> None:
         """单次闹钟响过就关掉,避免第二天又响。"""
         if alarm.repeat is RepeatKind.ONCE:
             alarm.enabled = False
 
-    def _shot_path(self, alarm: Alarm, now: datetime) -> Path:
-        return self.store.path.parent / "shots" / f"{now:%Y%m%d-%H%M%S}-{alarm.id}.png"
+    def _shot_dir(self, now: datetime, alarm: Alarm) -> Path:
+        """每块屏的截图都放这个目录里,文件名由截图端按序号生成。"""
+        return self.store.path.parent / "shots" / f"{now:%Y%m%d-%H%M%S}-{alarm.id}"
+
+    def _plan_path(self, alarm: Alarm, now: datetime) -> Path:
+        return self.store.path.parent / "shots" / f"{now:%Y%m%d-%H%M%S}-{alarm.id}-plan.json"
 
     def _error(self, message: str) -> None:
         if self.hooks.on_error is not None:

@@ -14,8 +14,9 @@ import pytest
 from fistalarm import player
 from fistalarm.capture import CaptureError
 from fistalarm.models import Alarm, RepeatKind
-from fistalarm.player import StrikeResult, build_strike_command
+from fistalarm.player import StrikePlan, StrikeResult, build_strike_command
 from fistalarm.runner import Runner, RunnerHooks
+from fistalarm.screens import CaptureShot
 from fistalarm.store import AlarmStore
 
 # 2026-10-16 是周五
@@ -28,26 +29,33 @@ class FakeEnv:
     def __init__(self, strike_result: StrikeResult | None = None, capture_ok: bool = True):
         self.captured: list[Path] = []
         self.played: list[tuple[str, Path | None]] = []
+        self.plans: list[StrikePlan] = []
+        self.plan_paths: list[Path] = []
         self.errors: list[str] = []
         self.fired: list[Alarm] = []
         self._strike_result = strike_result or StrikeResult(0)
         self._capture_ok = capture_ok
 
-    def capture(self, dest: Path) -> Path:
+    def capture(self, dest_dir: Path) -> list[CaptureShot]:
         if not self._capture_ok:
             raise CaptureError("测试：故意失败")
-        self.captured.append(dest)
-        return dest
+        self.captured.append(dest_dir)
+        return [CaptureShot(left=0, top=0, width=1920, height=1080,
+                            is_primary=True, path=dest_dir / "screen-0.png")]
 
-    def play(self, message: str, shot: Path | None, hold_seconds=None) -> StrikeResult:
-        self.played.append((message, shot))
-        self.last_hold = hold_seconds
+    def play(self, plan: StrikePlan, plan_path: Path) -> StrikeResult:
+        self.plans.append(plan)
+        self.plan_paths.append(plan_path)
+        # 保留旧的记录方式,老断言(文案、截图路径)不用全改
+        shot = plan.screens[0].shot_path if plan.screens else None
+        self.played.append((plan.message, shot))
+        self.last_hold = plan.hold_seconds
         return self._strike_result
 
     def hooks(self, now: datetime) -> RunnerHooks:
         return RunnerHooks(
-            capture_screen=self.capture,
-            play_strike=self.play,
+            capture_screens=self.capture,
+            play_plan=self.play,
             now=lambda: now,
             sleep=lambda _seconds: None,
             on_fired=self.fired.append,
@@ -168,7 +176,7 @@ class TestCaptureFailure:
         runner.tick_once()
 
         assert len(env.captured) == 1
-        assert env.played[0][1] == env.captured[0]
+        assert env.played[0][1] == env.captured[0] / "screen-0.png"
 
 
 class TestSnooze:
@@ -484,3 +492,94 @@ class TestHoldPassedToPlayer:
         r = Runner(store, env.hooks(datetime(2026, 10, 22, 9, 0)), grace_seconds=5)
         r.tick_once()
         assert env.last_hold == 2.5, "停留时长必须原样传到播放器"
+
+
+class TestMediaPlan:
+    """素材模式:计划里带素材路径,不再截图;素材丢了退回碎屏。"""
+
+    def _media_store(self, tmp_path, alarm):
+        store = make_store(tmp_path, alarm)
+        media_dir = store.path.parent / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        (media_dir / alarm.media_file).write_bytes(b"x")
+        return store
+
+    def test_video_plan_carries_media_and_skips_capture(self, tmp_path) -> None:
+        from datetime import time as _time
+        alarm = Alarm(time=_time(9, 0), mode="video", media_file="clip.mp4",
+                      message="起床", text_timing="after_video", muted=True)
+        store = self._media_store(tmp_path, alarm)
+        env = FakeEnv()
+        r = Runner(store, env.hooks(datetime(2026, 10, 22, 9, 0)), grace_seconds=5)
+
+        r.tick_once()
+
+        plan = env.plans[0]
+        assert plan.mode == "video"
+        assert plan.media_path is not None and plan.media_path.name == "clip.mp4"
+        assert plan.text_timing == "after_video"
+        assert plan.muted is True
+        assert env.captured == [], "素材模式不该再截屏"
+
+    def test_missing_media_falls_back_to_shatter(self, tmp_path) -> None:
+        from datetime import time as _time
+        alarm = Alarm(time=_time(9, 0), mode="image", media_file="gone.png")
+        store = make_store(tmp_path, alarm)  # 故意不创建素材文件
+        env = FakeEnv()
+        r = Runner(store, env.hooks(datetime(2026, 10, 22, 9, 0)), grace_seconds=5)
+
+        r.tick_once()
+
+        assert env.plans[0].mode == "shatter"
+        assert env.captured, "退回碎屏就要照常截图"
+        assert any("素材文件不存在" in message for message in env.errors)
+
+    def test_plan_file_written_under_shots(self, tmp_path) -> None:
+        from datetime import time as _time
+        alarm = Alarm(time=_time(9, 0))
+        store = make_store(tmp_path, alarm)
+        env = FakeEnv()
+        r = Runner(store, env.hooks(datetime(2026, 10, 22, 9, 0)), grace_seconds=5)
+
+        r.tick_once()
+
+        assert env.plan_paths[0].name.endswith("-plan.json")
+
+
+class TestMultiScreenPlan:
+    def test_all_screens_reach_the_plan(self, tmp_path) -> None:
+        from datetime import time as _time
+        alarm = Alarm(time=_time(9, 0))
+        store = make_store(tmp_path, alarm)
+
+        env = FakeEnv()
+        env.capture = lambda dest_dir: [
+            CaptureShot(0, 0, 1920, 1080, True, dest_dir / "screen-0.png"),
+            CaptureShot(1920, 0, 2560, 1440, False, dest_dir / "screen-1.png"),
+        ]
+        r = Runner(store, env.hooks(datetime(2026, 10, 22, 9, 0)), grace_seconds=5)
+
+        r.tick_once()
+
+        screens = env.plans[0].screens
+        assert len(screens) == 2
+        assert [s.primary for s in screens] == [True, False]
+        assert screens[1].left == 1920
+
+    def test_one_screen_capture_failure_keeps_others(self, tmp_path) -> None:
+        from datetime import time as _time
+        alarm = Alarm(time=_time(9, 0))
+        store = make_store(tmp_path, alarm)
+
+        env = FakeEnv()
+        env.capture = lambda dest_dir: [
+            CaptureShot(0, 0, 1920, 1080, True, dest_dir / "screen-0.png"),
+            CaptureShot(1920, 0, 2560, 1440, False, None),
+        ]
+        r = Runner(store, env.hooks(datetime(2026, 10, 22, 9, 0)), grace_seconds=5)
+
+        r.tick_once()
+
+        screens = env.plans[0].screens
+        assert screens[0].shot_path is not None
+        assert screens[1].shot_path is None, "这块屏降级纯黑,但窗口仍要开"

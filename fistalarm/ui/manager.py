@@ -172,12 +172,14 @@ class _ManagerApi:
         else:
             self.store.add(alarm)
         self.store.save()
+        self._collect_garbage()
         return {"ok": True, "id": alarm.id}
 
     def delete_alarm(self, alarm_id: str) -> dict:
         self.store.load()
         removed = self.store.remove(alarm_id)
         self.store.save()
+        self._collect_garbage()
         return {"ok": removed}
 
     def toggle_alarm(self, alarm_id: str, enabled: bool) -> dict:
@@ -190,24 +192,70 @@ class _ManagerApi:
         return {"ok": True}
 
     def test_strike(self) -> dict:
-        """页面上点"试播"时调用:自己拉一个 --strike 子进程,不阻塞管理窗口。"""
-        from .. import capture, player
+        """页面上点"试播"时调用:拉起一个播放子进程,按当前默认文案和停留时长。
+
+        试播走和正式触发相同的多屏计划,这样看到的效果(包括扩展屏)和真到点一致。
+        """
+        from .. import player
 
         try:
-            shot = None
-            try:
-                shot = capture.capture_primary_screen(
-                    self.store.path.parent / "shots" / "preview.png"
-                )
-            except capture.CaptureError:
-                shot = None
-            # 不等它结束(等的话管理窗口会卡住),发出去即可
-            player.run_strike(
-                self.store.default_message, shot, hold_seconds=self.store.fist_hold_seconds
+            data_dir = self.store.path.parent
+            plan = player.build_preview_plan(
+                self.store.default_message, self.store.fist_hold_seconds, data_dir
             )
+            player.run_plan(plan, data_dir / "shots" / "preview-plan.json")
             return {"ok": True}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    # ---------- 素材 ----------
+
+    def _media_dir(self) -> Path:
+        return self.store.path.parent / "media"
+
+    def choose_media(self, mode: str) -> dict:
+        """弹出文件选择框,选好后立刻拷进素材目录,返回存下来的文件名。
+
+        取消选择返回 {"ok": True, "cancelled": True},页面据此保持原样。
+        """
+        import webview
+
+        from ..media import MediaError, import_media
+
+        if self._window is None:
+            return {"ok": False, "error": "窗口还没准备好"}
+
+        expect = "video" if mode == "video" else "image"
+        if expect == "video":
+            file_types = ("视频 (*.mp4;*.webm)", "所有文件 (*.*)")
+        else:
+            file_types = ("图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp)", "所有文件 (*.*)")
+
+        try:
+            picked = self._window.create_file_dialog(
+                webview.FileDialog.OPEN, allow_multiple=False, file_types=file_types
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"打开文件选择框失败：{exc}"}
+
+        if not picked:
+            return {"ok": True, "cancelled": True}
+
+        try:
+            name = import_media(Path(picked[0]), self._media_dir(), expect=expect)
+        except MediaError as exc:
+            return {"ok": False, "error": str(exc)}
+        self._log(f"导入素材：{picked[0]} → {name}")
+        return {"ok": True, "file": name}
+
+    def _collect_garbage(self) -> None:
+        """删掉素材目录里已经没有闹钟引用的文件。保存/删除后各调一次。"""
+        from ..media import collect_garbage
+
+        referenced = {alarm.media_file for alarm in self.store.alarms if alarm.media_file}
+        removed = collect_garbage(self._media_dir(), referenced)
+        if removed:
+            self._log(f"清理无用素材：{[p.name for p in removed]}")
 
     def close(self) -> None:
         if self._window is not None:

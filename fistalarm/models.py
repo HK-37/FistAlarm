@@ -21,6 +21,28 @@ class RepeatKind(StrEnum):
     INTERVAL = "interval"  # 每隔 N 分钟,见 Alarm.interval_minutes(久坐提醒)
 
 
+class StrikeMode(StrEnum):
+    """提醒方式。选了图片/视频就不再播砸屏动画。"""
+
+    SHATTER = "shatter"  # 拳头砸碎屏幕(默认,也是旧数据的含义)
+    IMAGE = "image"      # 全屏展示一张图片
+    VIDEO = "video"      # 全屏播放一段视频
+
+
+class TextTiming(StrEnum):
+    """素材模式下提醒文字什么时候出现。"""
+
+    IMMEDIATE = "immediate"      # 立刻(图片默认)
+    DELAY = "delay"              # 延迟 N 秒
+    AFTER_VIDEO = "after_video"  # 视频播完后(视频默认)
+
+
+# 文字延迟秒数的合法区间。太短等于「立刻」,太长等于用户忘了设。
+TEXT_DELAY_MIN = 0.0
+TEXT_DELAY_MAX = 60.0
+FACTORY_TEXT_DELAY = 2.0
+
+
 # 星期编号与 Python 的 date.weekday() 一致:周一=0 … 周日=6
 WEEKDAY_NAMES: tuple[str, ...] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -54,6 +76,17 @@ class Alarm:
     # 贪睡:绝对时刻。设置后,在它之前不触发。
     snooze_until: datetime | None = None
 
+    # ---- 提醒方式(选了图片/视频就不播砸屏动画)----
+    mode: StrikeMode = StrikeMode.SHATTER
+    # 素材文件名(只记 media 目录里的文件名,不记绝对路径)。
+    media_file: str | None = None
+    # 文字出现时机。None 表示「按提醒方式取默认值」:
+    #   图片 → 延迟 2 秒;视频 → 播完后;碎屏 → 立刻(但碎屏实际由动画自己决定)。
+    text_timing: TextTiming | None = None
+    text_delay_seconds: float = FACTORY_TEXT_DELAY
+    # 视频声音:默认有声,可勾静音。
+    muted: bool = False
+
     def __post_init__(self) -> None:
         # 允许从 JSON 传字符串进来(JSON 里没有 enum 和 time 对象)
         if isinstance(self.repeat, str):
@@ -66,6 +99,11 @@ class Alarm:
             self.active_end = parse_hhmm(self.active_end)
         if isinstance(self.snooze_until, str):
             self.snooze_until = datetime.fromisoformat(self.snooze_until)
+        if isinstance(self.mode, str):
+            self.mode = StrikeMode(self.mode)
+        if isinstance(self.text_timing, str):
+            self.text_timing = TextTiming(self.text_timing)
+        self.text_delay_seconds = clamp_text_delay(self.text_delay_seconds)
 
         if self.repeat is RepeatKind.ONCE and self.on_date is None:
             raise ValueError("单次闹钟必须指定日期（on_date）")
@@ -82,6 +120,36 @@ class Alarm:
                 raise ValueError("间隔闹钟必须指定正的频率分钟数（interval_minutes）")
             if self.active_end is not None and self.active_end <= self.time:
                 raise ValueError("间隔闹钟的结束时间必须晚于开始时间")
+
+        self._resolve_media()
+
+    def _resolve_media(self) -> None:
+        """补全文字时机默认值,并校验素材相关字段。"""
+        if self.mode is StrikeMode.SHATTER:
+            # 碎屏动画的文字时机由动画自己决定,这里只把 None 落成「立刻」,
+            # 让保存下来的数据没有"空值"这种模糊状态。
+            if self.text_timing is None:
+                self.text_timing = TextTiming.IMMEDIATE
+            return
+
+        if not (self.media_file or "").strip():
+            raise ValueError("选了图片/视频提醒，必须指定素材文件")
+
+        from .media import media_kind  # 避免模块级循环导入
+
+        kind = media_kind(self.media_file)
+        if kind != str(self.mode):
+            want = "jpg/png/gif/webp" if self.mode is StrikeMode.IMAGE else "mp4/webm"
+            raise ValueError(f"素材格式不对：{self.mode} 模式需要 {want} 文件")
+
+        if self.text_timing is None:
+            self.text_timing = (
+                TextTiming.AFTER_VIDEO
+                if self.mode is StrikeMode.VIDEO
+                else TextTiming.DELAY
+            )
+        if self.text_timing is TextTiming.AFTER_VIDEO and self.mode is not StrikeMode.VIDEO:
+            raise ValueError("只有视频模式才能选「视频播完后」出现文字")
 
     # ---------- 序列化 ----------
 
@@ -104,6 +172,13 @@ class Alarm:
             data["active_end"] = self.active_end.strftime("%H:%M")
         if self.snooze_until is not None:
             data["snooze_until"] = self.snooze_until.isoformat(timespec="seconds")
+        # 提醒方式只在不是默认的碎屏动画时才写,让旧文件的格式保持干净
+        if self.mode is not StrikeMode.SHATTER:
+            data["mode"] = str(self.mode)
+            data["media_file"] = self.media_file
+            data["text_timing"] = str(self.text_timing)
+            data["text_delay_seconds"] = self.text_delay_seconds
+            data["muted"] = self.muted
         return data
 
     @classmethod
@@ -120,6 +195,11 @@ class Alarm:
             interval_minutes=data.get("interval_minutes"),
             active_end=data.get("active_end"),
             snooze_until=data.get("snooze_until"),
+            mode=data.get("mode") or StrikeMode.SHATTER,
+            media_file=data.get("media_file"),
+            text_timing=data.get("text_timing"),
+            text_delay_seconds=data.get("text_delay_seconds", FACTORY_TEXT_DELAY),
+            muted=bool(data.get("muted", False)),
         )
 
     # ---------- 展示 ----------
@@ -138,6 +218,15 @@ class Alarm:
                 return f"{start}~{self.active_end.strftime('%H:%M')} 每{self.interval_minutes}分钟"
             return f"{start} 起每{self.interval_minutes}分钟"
         return "、".join(WEEKDAY_NAMES[d] for d in self.weekdays)
+
+
+def clamp_text_delay(value) -> float:
+    """把文字延迟秒数夹到合法区间。非数值按 0 处理(等于「立刻」)。"""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(TEXT_DELAY_MIN, min(TEXT_DELAY_MAX, seconds))
 
 
 def parse_hhmm(text: str) -> time:
