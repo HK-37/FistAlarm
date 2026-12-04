@@ -199,7 +199,7 @@
         <th>备注</th>
         <th style="width:130px">下次</th>
         <th style="width:80px">开关</th>
-        <th style="width:150px"></th>
+        <th style="width:210px"></th>
       </tr>
     </thead>
     <tbody id="rows">
@@ -418,6 +418,7 @@ async function refresh() {
       </td>
       <td>
         <div class="row-actions">
+          <button data-play="${alarm.id}" title="按这条闹钟的设置播一次，不用等到点">试播</button>
           <button data-edit="${alarm.id}">编辑</button>
           <button class="danger" data-del="${alarm.id}">删除</button>
         </div>
@@ -436,6 +437,14 @@ async function refresh() {
   });
   rowsEl.querySelectorAll("[data-edit]").forEach((button) => {
     button.addEventListener("click", () => openForm(button.dataset.edit));
+  });
+  rowsEl.querySelectorAll("[data-play]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      document.getElementById("status").textContent = "正在试播…";
+      const result = await pywebview.api.test_alarm(button.dataset.play);
+      document.getElementById("status").textContent =
+        result.ok ? "试播已完成" : (result.error || "试播失败");
+    });
   });
   rowsEl.querySelectorAll("[data-del]").forEach((button) => {
     button.addEventListener("click", async () => {

@@ -131,6 +131,17 @@ class WindowJob:
     primary: bool
 
 
+def media_for_job(plan: StrikePlan, job: WindowJob) -> tuple[Path | None, bool]:
+    """这个窗口放不放素材、要不要静音。返回 (素材路径, 是否静音)。
+
+    素材模式下每块屏都放同一份素材(不然扩展屏只有黑底,看起来像没生效)。
+    副屏一律静音:两块屏同时出声会把声音叠在一起,反而听不清。
+    """
+    if plan.mode == "shatter" or plan.media_path is None:
+        return None, False
+    return plan.media_path, bool(plan.muted or not job.primary)
+
+
 def build_window_jobs(plan: StrikePlan, windows: list[WindowTarget]) -> list[WindowJob]:
     """决定开几个窗口、每个窗口放什么。纯计算,便于测试。
 
@@ -331,15 +342,59 @@ def run_plan(plan: StrikePlan, plan_path: Path, timeout: float = 300.0) -> Strik
 
 
 def _run(command: list[str], timeout: float) -> StrikeResult:
+    _append_log(f"拉起播放器子进程：{command}")
     try:
         # 不加 CREATE_NO_WINDOW:--strike 是 GUI 子进程(要显示全屏动画),
         # 这个标志会破坏子进程里 WebView2 的消息环境,导致页面 loaded 事件不触发、
         # 黑屏一下就结束(实际踩过:自动触发黑屏、手动命令行正常)。
         # 打包后的 FistAlarm.exe 是 windowed,拉起自身 --strike 本就无控制台黑框,
         # 不需要这个标志。黑框只需在 tasklist/taskkill 那类控制台工具上抑制。
-        completed = subprocess.run(command, timeout=timeout)
+        #
+        # stderr 必须写文件:windowed 进程没有控制台,子进程的报错(参数不认、
+        # 启动失败)本来会消失得无影无踪。之前管理界面点试播"没反应却显示完成",
+        # 就是因为它(zero 证据)。stdin 用 DEVNULL,避免继承到无效句柄。
+        with _child_err_log().open("ab") as err_file:
+            completed = subprocess.run(
+                command,
+                timeout=timeout,
+                stdin=subprocess.DEVNULL,
+                stderr=err_file,
+            )
+        _append_log(f"播放器子进程结束：returncode={completed.returncode}")
         return StrikeResult(completed.returncode)
     except subprocess.TimeoutExpired:
+        _append_log("播放器子进程超时,按关闭处理")
         return StrikeResult(EXIT_CLOSED)
+    except Exception as exc:
+        # 这里必须留痕:之前把异常吞掉,管理界面点试播没反应却显示"已完成",
+        # 日志里一片空白,只能靠猜(实锤过)。
+        _append_log(f"❌ 拉起播放器失败：{type(exc).__name__}: {exc}")
+        return StrikeResult(EXIT_CLOSED)
+
+
+def _child_err_log() -> Path:
+    from .store import default_data_dir
+
+    path = default_data_dir() / "player-child.err.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _append_log(message: str) -> None:
+    """从托盘/管理进程写一行到 player.log。
+
+    和 strike_player._log 分开写:player.py 是被 strike_player 导入的,
+    反向导入会形成循环。两边写同一个文件、同一种格式。
+    """
+    try:
+        from datetime import datetime
+
+        from .store import default_data_dir
+
+        log_dir = default_data_dir()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with (log_dir / "player.log").open("a", encoding="utf-8") as handle:
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            handle.write(f"[{stamp}] {message}\n")
     except Exception:
-        return StrikeResult(EXIT_CLOSED)
+        pass  # 日志失败不能影响播放

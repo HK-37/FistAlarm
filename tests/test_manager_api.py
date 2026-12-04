@@ -97,3 +97,39 @@ class TestMediaGarbageCollection:
         api.delete_alarm(result["id"])
 
         assert not (tmp_path / "media" / "pic.png").exists()
+
+
+class TestTestAlarmPreview:
+    """单条闹钟的「试播」:按这条自己的设置拼计划,不碰调度状态。"""
+
+    def test_uses_alarm_message_and_media(self, tmp_path, monkeypatch) -> None:
+        from fistalarm import player
+
+        captured = {}
+
+        def fake_run(plan, plan_path):
+            captured["plan"] = plan
+            return player.StrikeResult(0)
+
+        monkeypatch.setattr(player, "run_plan", fake_run)
+
+        api, _ = make_api(tmp_path)
+        media_file(tmp_path, "pic.png")
+        saved = api.save_alarm({
+            "time": "07:30", "repeat": "daily", "message": "起床喝水",
+            "mode": "image", "media_file": "pic.png",
+            "text_timing": "delay", "text_delay_seconds": 1,
+        })
+
+        result = api.test_alarm(saved["id"])
+
+        assert result["ok"] is True
+        plan = captured["plan"]
+        assert plan.message == "起床喝水"
+        assert plan.mode == "image"
+        assert plan.media_path is not None and plan.media_path.name == "pic.png"
+
+    def test_unknown_alarm_returns_error(self, tmp_path) -> None:
+        api, _ = make_api(tmp_path)
+        result = api.test_alarm("nope")
+        assert result["ok"] is False

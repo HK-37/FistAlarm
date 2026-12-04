@@ -67,9 +67,13 @@
     z-index: 3;
   }
 
-  /* 提醒文字层:碎裂动画播完后才出现 */
+  /* 提醒文字层:碎裂动画播完后才出现。
+     必须有 z-index 且高于素材/遮罩/闪光(1/2/3):素材层是整屏黑底容器,
+     没有 z-index 的元素一律排在正 z-index 元素之下——视频模式下文字会被
+     整个盖住,看起来就是"视频播完不出字"(实锤过,见 tests/test_strike_html.py)。 */
   #notice {
     position: fixed; inset: 0;
+    z-index: 4;
     display: none;
     flex-direction: column;
     align-items: center;
@@ -120,8 +124,10 @@
   button.primary { border-color: var(--accent); color: #fff; background: rgba(255, 77, 61, 0.22); }
   button.primary:hover { background: rgba(255, 77, 61, 0.34); }
 
+  /* 底部操作提示。和文字层同理,必须压在素材层之上 */
   #hint {
     position: fixed; bottom: 34px; width: 100%;
+    z-index: 4;
     text-align: center;
     font-size: 14px;
     color: var(--ink-dim);
@@ -203,7 +209,10 @@ let W = 0, H = 0, DPR = 1;
 let baseImage = null;        // 截图(或纯黑降级)
 let shards = [];
 let fistProgress = 0;
-const startedAt = performance.now();
+// 动画计时起点。页面刚加载时是 null:此时 Python 还没注入屏幕尺寸和命中点,
+// 如果这时候就开始画,拳头会被画在 (0,0)——素材模式下会看到左上角闪一下拳头。
+// 必须等 __fistalarm_init 进来、命中点算好之后才开表。
+let startedAt = null;
 let phase = "idle";
 let noticeShown = false;
 
@@ -248,6 +257,9 @@ function plog(msg) {
 window.__fistalarm_init = function (config) {
   config = config || {};
   plog("init 开始");
+
+  // 记一份给调试「重播」用(见文件底部)
+  try { sessionStorage.setItem("fistalarm-config", JSON.stringify(config)); } catch (e) {}
 
   role = config.role === "secondary" ? "secondary" : "primary";
   mode = config.mode || "shatter";
@@ -309,6 +321,10 @@ window.__fistalarm_init = function (config) {
   } else {
     buildShards();
   }
+
+  // 数据齐了才开始计时和绘制
+  startedAt = performance.now();
+  requestAnimationFrame(frame);
 };
 
 /* --------------------------- 素材模式 --------------------------- */
@@ -529,7 +545,8 @@ const RETRACT_MS = 900;
 const FIST_MAX_SCALE = 1.45;
 
 function frame(now) {
-  if (!shatterEnabled) return;  // 素材模式:画布停掉,不再逐帧重绘
+  if (startedAt === null) return;      // init 还没来:什么都不画,保持黑屏
+  if (!shatterEnabled) return;         // 素材模式:画布停掉,不再逐帧重绘
 
   const t = now - startedAt;
   if (!window.__firstFrameLogged) { window.__firstFrameLogged = true; plog("首帧渲染"); }
@@ -915,11 +932,18 @@ document.querySelector("[data-replay]").addEventListener("click", () => {
 
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-// 主屏尺寸拿到之前先按窗口初值铺一次,避免首帧空白。
-// 素材模式下 __fistalarm_init 会把 shatterEnabled 置 false,frame 自己会退出。
+// 先按窗口初值铺一次画布,避免尺寸为 0。
+// 这里刻意不 buildShards、不开动画:等 __fistalarm_init 注入数据后再按模式决定。
+// 之前在这里就开画,命中点还是空值,拳头会被画到左上角——素材模式下看起来
+// 就是"左上角闪了一下拳头"。
 resize();
-buildShards();
-requestAnimationFrame(frame);
+
+// 调试「重播」靠 location.reload() 重载页面,但 init 是 pywebview 的 loaded 事件
+// 注入的,重载后不会再触发。把上次的配置存一份,重载时自己恢复。
+try {
+  const savedConfig = sessionStorage.getItem("fistalarm-config");
+  if (savedConfig) window.__fistalarm_init(JSON.parse(savedConfig));
+} catch (e) { /* 调试功能,恢复失败不影响正常播放 */ }
 </script>
 </body>
 </html>

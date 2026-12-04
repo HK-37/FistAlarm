@@ -57,3 +57,83 @@ def test_kill_pids_batches_one_call(monkeypatch) -> None:
     assert len(calls) == 1, "应只调一次 taskkill"
     args = calls[0]
     assert args.count("/PID") == 3, "三个 PID 都在同一条命令里"
+
+
+# ---------------- 退出前只回收「自己派生的」WebView2 ----------------
+# 背景:PyInstaller 单文件包退出时由引导器删除 _MEI 解压目录。若本进程派生的
+# WebView2 子进程还开着目录里的 DLL,删除失败会弹
+# 「Failed to remove temporary directory」。所以要按「父进程 = 本进程」精确清理,
+# 不能用全系统 PID 差集(以前那样会误杀并发播放器,实锤过)。
+
+
+def test_select_child_webviews_matches_parent_and_image() -> None:
+    entries = [
+        (100, 50, "msedgewebview2.exe"),   # 是我派生的
+        (101, 50, "msedgewebview2.exe"),   # 也是
+    ]
+    assert procutil.select_child_webviews(entries, 50) == {100, 101}
+
+
+def test_select_child_webviews_ignores_other_parents() -> None:
+    """别人的 WebView2 绝对不能碰。"""
+    entries = [
+        (100, 50, "msedgewebview2.exe"),
+        (200, 999, "msedgewebview2.exe"),  # 父进程不是我
+    ]
+    assert procutil.select_child_webviews(entries, 50) == {100}
+
+
+def test_select_child_webviews_ignores_other_images() -> None:
+    entries = [
+        (100, 50, "msedgewebview2.exe"),
+        (101, 50, "FistAlarm.exe"),        # 同父,但不是 WebView2
+        (102, 50, "conhost.exe"),
+    ]
+    assert procutil.select_child_webviews(entries, 50) == {100}
+
+
+def test_select_child_webviews_case_insensitive() -> None:
+    entries = [(100, 50, "MSEDGEWEBVIEW2.EXE")]
+    assert procutil.select_child_webviews(entries, 50) == {100}
+
+
+def test_select_child_webviews_empty_table() -> None:
+    assert procutil.select_child_webviews([], 50) == set()
+
+
+def test_select_child_webviews_no_match() -> None:
+    entries = [(100, 51, "msedgewebview2.exe")]
+    assert procutil.select_child_webviews(entries, 50) == set()
+
+
+def test_kill_webview_children_of_noop_when_none(monkeypatch) -> None:
+    called = []
+    monkeypatch.setattr(procutil, "webview_children_of", lambda pid: set())
+    monkeypatch.setattr(procutil, "kill_pids", lambda pids: called.append(pids))
+    assert procutil.kill_webview_children_of(1234) == set()
+    assert called == []
+
+
+def test_kill_webview_children_of_kills_then_waits_until_gone(monkeypatch) -> None:
+    """杀掉后要等它们真的消失,否则仍可能删不掉 _MEI 目录。"""
+    killed: list[set[int]] = []
+    seq = [{11, 12}, {11, 12}, set()]  # 第一次扫描、等一次、确认已退出
+    monkeypatch.setattr(procutil, "webview_children_of", lambda pid: seq.pop(0))
+    monkeypatch.setattr(procutil, "kill_pids", lambda pids: killed.append(pids))
+    monkeypatch.setattr(procutil.time, "sleep", lambda s: None)
+
+    assert procutil.kill_webview_children_of(1234) == {11, 12}
+    assert killed == [{11, 12}]
+
+
+def test_kill_webview_children_of_gives_up_after_timeout(monkeypatch) -> None:
+    """杀不掉也不能永远等,超时就返回(播放器不能卡住)。"""
+    monkeypatch.setattr(procutil, "webview_children_of", lambda pid: {11})
+    monkeypatch.setattr(procutil, "kill_pids", lambda pids: None)
+    monkeypatch.setattr(procutil.time, "sleep", lambda s: None)
+    assert procutil.kill_webview_children_of(1234, wait_seconds=0.0) == {11}
+
+
+def test_webview_children_of_empty_on_non_windows(monkeypatch) -> None:
+    monkeypatch.setattr(procutil.sys, "platform", "linux")
+    assert procutil.webview_children_of(1234) == set()

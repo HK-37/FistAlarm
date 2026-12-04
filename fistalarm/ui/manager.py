@@ -19,12 +19,16 @@ from ..store import AlarmStore
 _PAGE = resource("ui", "manager.html")
 
 
-def run_manager() -> int:
+def run_manager(auto_preview: str | None = None) -> int:
     """作为独立进程打开管理窗口,阻塞直到用户关闭。返回退出码。
 
     单实例:若已有管理窗口在跑,激活那一个并直接退出,不再开新窗口。
     真正的"不多开"由这里的 mutex 兜底——即使托盘误拉了多个 --manage 进程,
     后启动的都会在这里抢锁失败而退出。
+
+    auto_preview 是调试开关(--auto-preview <闹钟ID>):窗口打开后自动按这条
+    闹钟试播一次。用来在真实环境里复现"管理进程拉起播放器"这条链路,
+    不用人工点按钮。
     """
     import webview
 
@@ -54,6 +58,23 @@ def run_manager() -> int:
         background_color="#12161c",
     )
     api._window = window
+
+    if auto_preview:
+        def _auto() -> None:
+            import threading
+            import time as _time
+
+            def work() -> None:
+                # 等窗口真正起来,和用户手点的时机接近
+                _time.sleep(1.5)
+                api._log(f"自动试播：{auto_preview}")
+                result = api.test_alarm(auto_preview)
+                api._log(f"自动试播结果：{result}")
+
+            threading.Thread(target=work, daemon=True).start()
+
+        window.events.loaded += _auto
+
     # 不用 WebviewReaper:它按 PID 差集 taskkill 会误杀并发的动画进程(实锤过)。
     # WebView2 子进程随本进程正常退出被系统回收即可。
     webview.start()
@@ -203,9 +224,42 @@ class _ManagerApi:
             plan = player.build_preview_plan(
                 self.store.default_message, self.store.fist_hold_seconds, data_dir
             )
-            player.run_plan(plan, data_dir / "shots" / "preview-plan.json")
+            self._log(f"试播默认文案：mode={plan.mode} message={plan.message!r}")
+            result = player.run_plan(plan, data_dir / "shots" / "preview-plan.json")
+            if result.failed:
+                return {"ok": False, "error": f"播放器异常退出（返回码 {result.returncode}）"}
             return {"ok": True}
         except Exception as exc:
+            self._log(f"试播默认文案失败：{type(exc).__name__}: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+    def test_alarm(self, alarm_id: str) -> dict:
+        """试播某一条闹钟:用这条自己的文案、提醒方式和素材,看效果不用等到点。
+
+        和管理窗口里的「试播(默认文案)」不同:那个只播全局默认文案的碎屏动画,
+        这个按单条闹钟的设置来,配了视频就能当场看到视频。
+        """
+        from datetime import datetime
+
+        from .. import player
+        from ..runner import Runner
+
+        self.store.load()
+        alarm = self.store.get(alarm_id)
+        if alarm is None:
+            return {"ok": False, "error": "找不到这条闹钟"}
+
+        try:
+            plan = Runner(self.store).build_plan(alarm, datetime.now())
+            data_dir = self.store.path.parent
+            file_tag = f"preview-{alarm.id}"
+            self._log(f"试播单条闹钟：mode={plan.mode} message={plan.message!r}")
+            result = player.run_plan(plan, data_dir / "shots" / f"{file_tag}-plan.json")
+            if result.failed:
+                return {"ok": False, "error": f"播放器异常退出（返回码 {result.returncode}）"}
+            return {"ok": True}
+        except Exception as exc:
+            self._log(f"试播单条闹钟失败：{type(exc).__name__}: {exc}")
             return {"ok": False, "error": str(exc)}
 
     # ---------- 素材 ----------

@@ -17,7 +17,7 @@ import time as _time_module
 from pathlib import Path
 
 from .paths import resource
-from .player import StrikePlan, WindowJob, build_window_jobs
+from .player import StrikePlan, WindowJob, build_window_jobs, media_for_job
 from .screens import WindowTarget
 
 # 进程启动早期的时刻(import 本模块时)。_log 用它算"进程已运行多久",
@@ -57,6 +57,32 @@ def _log(message: str) -> None:
             handle.write(f"[{stamp}] [+{elapsed:5.2f}s] {message}\n")
     except Exception:
         pass  # 日志失败不能影响播放
+
+
+def _cleanup_own_webviews() -> None:
+    """退出前回收**本进程自己派生的** WebView2 子进程。
+
+    为什么要做:PyInstaller 单文件包退出后由引导器删除 _MEI 解压目录。
+    若本进程派生的 WebView2 还开着目录里的 DLL,删除会失败,弹出
+    「Failed to remove temporary directory」——用户看到一个莫名其妙的
+    警告框,Temp 里还留下几十 MB 的残留。
+
+    为什么要按父进程精确匹配:早先的 WebviewReaper 用全系统 PID 差集,
+    在多个播放器并发时会误杀别人正在启动的窗口(实锤过:自动触发黑屏)。
+    这里只杀「父进程 = 本进程」的,谁也不会误伤。
+
+    清理失败只记日志,绝不改变播放结果。
+    """
+    try:
+        import os
+
+        from .procutil import kill_webview_children_of
+
+        killed = kill_webview_children_of(os.getpid())
+        if killed:
+            _log(f"已回收本进程的 WebView2 子进程：{sorted(killed)}")
+    except Exception as exc:
+        _log(f"回收 WebView2 子进程失败(不影响播放)：{exc!r}")
 
 
 def play(message: str, shot_path: Path | None, hold_seconds: float | None = None) -> int:
@@ -194,15 +220,18 @@ def play_plan(plan: StrikePlan) -> int:
     gui_backend = "edgechromium" if _has_edge() else None
     _log(f"准备启动 webview：gui={gui_backend!r} page={_PAGE}")
 
-    # 不再用 WebviewReaper 清理 WebView2 子进程:它按 PID 差集 taskkill /T,
-    # 在多个窗口并发时会误杀正在启动的动画进程(实锤过:自动触发黑屏的根因)。
-    # WebView2 子进程在本进程正常退出时会被系统回收,不需要激进清理。
+    # WebView2 子进程必须在**本进程退出前**回收:单文件包退出后引导器要删
+    # _MEI 解压目录,子进程还占着里面的 DLL 就删不掉,会弹
+    # 「Failed to remove temporary directory」。清理按父进程精确匹配
+    # (见 _cleanup_own_webviews),不会重蹈早先 PID 差集误杀并发播放器的覆辙。
     try:
         webview.start(gui=gui_backend)
     except Exception as exc:
         _log(f"❌ webview.start 抛异常：{exc!r}")
+        _cleanup_own_webviews()
         raise
     _log(f"窗口关闭，返回退出码 {outcome['code']}")
+    _cleanup_own_webviews()
     return outcome["code"]
 
 
@@ -215,13 +244,14 @@ def _bind_window(window, job: WindowJob, plan: StrikePlan, outcome: dict, close_
             if job.shot_path is not None and job.shot_path.exists()
             else ""
         )
-        # 素材只在主屏播;副屏拿不到素材地址,自然显示黑底 + 文字
+        # 素材模式下每块屏都放同一份素材;副屏静音(见 player.media_for_job)
+        media_file, muted = media_for_job(plan, job)
         media_url = ""
-        if job.primary and plan.mode != "shatter" and plan.media_path is not None:
-            if plan.media_path.exists():
-                media_url = plan.media_path.as_uri()
+        if media_file is not None:
+            if media_file.exists():
+                media_url = media_file.as_uri()
             else:
-                _log(f"素材文件不存在：{plan.media_path}")
+                _log(f"素材文件不存在：{media_file}")
         config = {
             "shotUrl": shot_url,
             "message": plan.message,
@@ -231,9 +261,12 @@ def _bind_window(window, job: WindowJob, plan: StrikePlan, outcome: dict, close_
             "mediaUrl": media_url,
             "timing": plan.text_timing,
             "delaySeconds": plan.text_delay_seconds,
-            "muted": bool(plan.muted),
+            "muted": muted,
         }
-        _log(f"页面已加载,注入数据 role={config['role']} media={media_url!r}")
+        _log(
+            f"页面已加载,注入数据 role={config['role']} "
+            f"media={media_url!r} muted={config['muted']}"
+        )
         window.evaluate_js(
             f"window.__fistalarm_init({json.dumps(config, ensure_ascii=False)})"
         )

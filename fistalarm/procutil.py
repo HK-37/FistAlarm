@@ -14,6 +14,7 @@ pywebview 在 Windows 上用 WebView2,它会派生多个 msedgewebview2.exe 子�
 
 import subprocess
 import sys
+import time
 
 _WEBVIEW_IMAGE = "msedgewebview2.exe"
 
@@ -69,6 +70,112 @@ def kill_pids(pids: set[int]) -> None:
         )
     except Exception:
         pass
+
+
+def select_child_webviews(
+    entries: list[tuple[int, int, str]],
+    parent_pid: int,
+    image: str = _WEBVIEW_IMAGE,
+) -> set[int]:
+    """从进程表里挑出「父进程是 parent_pid、且映像名是 WebView2」的 PID。
+
+    纯函数,便于测试。entries 每项是 (pid, 父pid, 映像名)。
+    只看直接子进程:WebView2 的渲染进程挂在浏览器进程下面,
+    kill_pids 的 /T 会连带把整棵树清掉。
+    """
+    wanted = image.lower()
+    return {
+        pid
+        for pid, ppid, name in entries
+        if ppid == parent_pid and (name or "").lower() == wanted
+    }
+
+
+def _process_table() -> list[tuple[int, int, str]]:
+    """读一份进程快照 [(pid, 父pid, 映像名)]。取不到时返回空列表。
+
+    用 Toolhelp32 而不是 wmic:wmic 在较新的 Windows 上已被移除,
+    而且这样不必为每个查询起一个控制台进程。
+    """
+    if not _is_windows():
+        return []
+
+    import ctypes
+    from ctypes import wintypes
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    MAX_PATH = 260
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * MAX_PATH),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == -1:  # INVALID_HANDLE_VALUE
+        return []
+
+    entries: list[tuple[int, int, str]] = []
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            return []
+        while True:
+            entries.append(
+                (
+                    int(entry.th32ProcessID),
+                    int(entry.th32ParentProcessID),
+                    entry.szExeFile,
+                )
+            )
+            if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                break
+    except Exception:
+        return entries
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return entries
+
+
+def webview_children_of(pid: int) -> set[int]:
+    """本进程(pid)直接派生的 WebView2 子进程。非 Windows 返回空集。"""
+    return select_child_webviews(_process_table(), pid)
+
+
+def kill_webview_children_of(pid: int, wait_seconds: float = 3.0) -> set[int]:
+    """强杀本进程派生的 WebView2 子进程,并等到它们真的退出。
+
+    为什么必须等:PyInstaller 单文件包在**本进程退出之后**由引导器删除
+    _MEI 解压目录。子进程还开着目录里的 DLL 时删除会失败,弹出
+    「Failed to remove temporary directory」。返回前确认它们已经消失,
+    引导器才有机会删干净。
+
+    只按「父进程 = pid」精确匹配,不做全系统 PID 差集——
+    后者在多个播放器并发时会误杀别人(实锤过)。
+    """
+    pids = webview_children_of(pid)
+    if not pids:
+        return set()
+
+    kill_pids(pids)
+
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        if not (webview_children_of(pid) & pids):
+            break
+        time.sleep(0.05)
+    return pids
 
 
 _SINGLE_INSTANCE_HANDLE = None

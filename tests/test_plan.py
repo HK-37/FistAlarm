@@ -230,3 +230,33 @@ def test_window_job_is_hashable_dataclass() -> None:
     job = WindowJob(window=win(0, 0), shot_path=None, primary=True)
     assert job.primary is True
     assert job.shot_path is None
+
+
+class TestMediaPerScreen:
+    """素材要在每块屏都放,但副屏必须静音——否则两块屏声音叠在一起。"""
+
+    def test_primary_keeps_sound(self) -> None:
+        from fistalarm.player import media_for_job
+        plan = StrikePlan(message="x", mode="video", media_path=Path("v.mp4"))
+        job = WindowJob(window=win(0, 0), shot_path=None, primary=True)
+        assert media_for_job(plan, job) == (Path("v.mp4"), False)
+
+    def test_secondary_gets_media_but_muted(self) -> None:
+        from fistalarm.player import media_for_job
+        plan = StrikePlan(message="x", mode="image", media_path=Path("a.png"))
+        job = WindowJob(window=win(1920, 0), shot_path=None, primary=False)
+        path, muted = media_for_job(plan, job)
+        assert path == Path("a.png"), "扩展屏也要显示素材,不能只留黑底"
+        assert muted is True
+
+    def test_global_mute_applies_to_primary_too(self) -> None:
+        from fistalarm.player import media_for_job
+        plan = StrikePlan(message="x", mode="video", media_path=Path("v.mp4"), muted=True)
+        job = WindowJob(window=win(0, 0), shot_path=None, primary=True)
+        assert media_for_job(plan, job) == (Path("v.mp4"), True)
+
+    def test_shatter_never_has_media(self) -> None:
+        from fistalarm.player import media_for_job
+        plan = StrikePlan(message="x", screens=[])
+        job = WindowJob(window=win(0, 0), shot_path=Path("a.png"), primary=True)
+        assert media_for_job(plan, job) == (None, False)

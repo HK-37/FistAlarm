@@ -44,6 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--test", action="store_true", help="立刻试播一次动画")
     parser.add_argument("--manage", action="store_true", help="打开管理窗口(托盘内部调用)")
     parser.add_argument(
+        "--auto-preview",
+        metavar="闹钟ID",
+        default=None,
+        help="调试用:打开管理窗口后自动按这条闹钟试播一次",
+    )
+    parser.add_argument(
         "--check-update", action="store_true", help="检查一次更新,结果写入 tray.log(诊断用)"
     )
     parser.add_argument("--list", action="store_true", help="打印现有闹钟")
@@ -73,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.test:
         return _run_preview()
     if args.manage:
-        return _run_manage()
+        return _run_manage(args.auto_preview)
     if args.check_update:
         return _run_check_update()
     if args.list:
@@ -187,14 +193,14 @@ def _run_check_update() -> int:
     return 0
 
 
-def _run_manage() -> int:
+def _run_manage(auto_preview: str | None = None) -> int:
     """独立进程打开管理窗口。托盘用 --manage 拉起它,避免两个 GUI 循环冲突。"""
     try:
         from .ui.manager import run_manager
     except ImportError as exc:
         print(f"[FistAlarm] 管理窗口需要 pywebview：{exc}", file=sys.stderr)
         return EXIT_ERROR
-    return run_manager()
+    return run_manager(auto_preview=auto_preview)
 
 
 # ------------------------------ 调试命令 ------------------------------
