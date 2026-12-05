@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/sensitive_check.py\"",
+            "type": "command",
+            "timeout": 30,
+            "statusMessage": "检查本次提交/推送的敏感内容…"
+          }
+        ]
+      }
+    ]
+  }
+}
