@@ -54,6 +54,9 @@
 - Commit 用 Conventional Commits:`<type>(<scope>): <中文描述>`。
 - **不要**把本项目的任何东西提交进公司仓库。
 - 仅在用户明确要求时才 commit/push。
+- **提交/推送/合并前先想一遍敏感内容**:带用户名的本机路径、令牌、密钥、公司内部信息,
+  一律不进公开仓库。本机 `.claude/hooks/sensitive_check.py` 会在这三个动作前自动拦截并列出位置;
+  确认是误报时,命令前加 `FISTALARM_SKIP_SENSITIVE_CHECK=1` 放行。
 
 ---
 
