@@ -58,6 +58,8 @@
 - **提交/推送/合并前先想一遍敏感内容**:带用户名的本机路径、令牌、密钥、公司内部信息,
   一律不进公开仓库。本机 `.claude/hooks/sensitive_check.py` 会在这三个动作前自动拦截并列出位置;
   确认是误报时,命令前加 `FISTALARM_SKIP_SENSITIVE_CHECK=1` 放行。
+- **敏感检查的源文件在 `tools/claude-hooks/`**,本机 `.claude/hooks/` 那份是安装出来的副本。
+  改规则要改源文件,然后跑 `python tools/claude-hooks/install.py` 重新安装;不要直接改副本。
 
 ---
 
