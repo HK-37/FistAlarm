@@ -1,0 +1,7 @@
+# 开发/构建依赖。运行依赖见 requirements.txt。
+#
+# 装法:
+#   python -m pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8.0
+pyinstaller>=6.0

@@ -35,6 +35,8 @@ Windows 上需要 WebView2 运行时——Win11 自带;Win10 若缺失,装一次
 
 需要 Python 3.11+(用到 `StrEnum`)。
 
+完整的环境清单(依赖、验证命令、换机器要搬什么)见 [docs/开发环境.md](docs/开发环境.md)。
+
 ```bash
 python -m pip install -r requirements.txt
 
