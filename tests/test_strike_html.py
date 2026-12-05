@@ -37,3 +37,22 @@ def test_hint_is_above_media_layers() -> None:
     hint = _z_index("#hint")
     assert hint is not None, "#hint 没有 z-index,会被 #media 盖住"
     assert hint > max(_z_index("#media"), _z_index("#scrim"), _z_index("#flash"))
+
+
+def _init_body() -> str:
+    """取出 __fistalarm_init 的函数体,用来检查各角色分支里的行为。"""
+    js = HTML.read_text(encoding="utf-8")
+    start = js.index("window.__fistalarm_init = function")
+    end = js.index("\n};", start)
+    return js[start:end]
+
+
+def test_every_screen_keeps_the_close_button() -> None:
+    """多屏播放时每块屏都要能关。
+
+    副屏原来被摘掉了「知道了」按钮,用户站在扩展屏前就只能回主屏点,
+    或者按 Esc——屏幕上明明有字,却没有可点的出口。
+    """
+    body = _init_body()
+    assert 'getElementById("actions")' not in body, "副屏分支不该再隐藏 #actions"
+    assert "hintEl.style.display" not in body, "副屏分支不该再隐藏操作提示"
