@@ -25,6 +25,3 @@ shots/
 # 编辑器
 .idea/
 .vscode/
-
-# AI 协作约定(本项目的开发规范,不随开源仓库公开)
-CLAUDE.md
