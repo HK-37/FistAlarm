@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -55,13 +56,59 @@ def test_flags_github_token_and_redacts_it() -> None:
     assert "<已隐去>" in rendered
 
 
-def test_flags_company_info_and_internal_ip() -> None:
-    findings = sc.scan_diff(
-        _diff("a.md", ["联系 zhang@example.com", "内网 10.20.30.40"])
+def test_flags_internal_ip() -> None:
+    findings = sc.scan_diff(_diff("a.md", ["内网 " + "10.20." + "30.40"]))
+    assert any(f.category == "内网地址" for f in findings)
+
+
+def test_flags_wsl_style_local_path() -> None:
+    """本机路径也可能写成 WSL 的盘符形式,钩子同样要认出来。"""
+    findings = sc.scan_diff(_diff("CLAUDE.md", ["cd " + "/d/" + "Projects/example-repo"]))
+    assert any(f.category == "本机绝对路径" for f in findings)
+
+
+def test_flags_windows_project_path_outside_users() -> None:
+    """不只 C:\\Users\\ 下:项目目录写在别的盘上一样会暴露本机结构。"""
+    findings = sc.scan_diff(_diff("docs/x.md", ["位置：d:\\Projects\\example-repo"]))
+    assert any(f.category == "本机绝对路径" for f in findings)
+
+
+def _write_rules(tmp_path: Path, payload: str | dict) -> Path:
+    rules = tmp_path / "sensitive-rules.json"
+    rules.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+    return rules
+
+
+def test_company_rules_come_from_local_file(tmp_path: Path, monkeypatch) -> None:
+    """公司域名这类规则不写进源码:源码随仓库分发,规则字串本身就是秘密。"""
+    rules = _write_rules(
+        tmp_path,
+        {"patterns": [{"category": "公司信息", "regex": r"(?i)@acme-internal\.example"}]},
     )
-    cats = {f.category for f in findings}
-    assert "公司信息" in cats
-    assert "内网地址" in cats
+    monkeypatch.setenv(sc.RULES_ENV, str(rules))
+    findings = sc.scan_diff(_diff("a.md", ["联系 zhang@acme-internal.example"]))
+    assert any(f.category == "公司信息" for f in findings)
+
+
+def test_missing_rules_file_is_harmless(tmp_path: Path, monkeypatch) -> None:
+    """新机器还没建私有规则文件时,不能因此报错。"""
+    monkeypatch.setenv(sc.RULES_ENV, str(tmp_path / "nope.json"))
+    assert sc._local_patterns() == []
+
+
+def test_broken_rules_file_is_harmless(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(sc.RULES_ENV, str(_write_rules(tmp_path, "{ 不是合法 json")))
+    assert sc._local_patterns() == []
+
+
+def test_bad_regex_in_rules_file_is_skipped(tmp_path: Path, monkeypatch) -> None:
+    """一条正则写错只丢这一条,不能连累其他规则。"""
+    rules = _write_rules(
+        tmp_path,
+        {"patterns": [{"category": "坏的", "regex": "([unclosed"}, {"category": "好的", "regex": "abc"}]},
+    )
+    monkeypatch.setenv(sc.RULES_ENV, str(rules))
+    assert [category for category, _, _ in sc._local_patterns()] == ["好的"]
 
 
 def test_flags_private_key_header() -> None:
@@ -118,3 +165,15 @@ def test_skip_env_short_circuits(monkeypatch) -> None:
         io.StringIO('{"tool_name":"Bash","tool_input":{"command":"git commit"}}'),
     )
     assert sc.main() == 0
+
+
+def test_powershell_tool_is_checked_too(monkeypatch) -> None:
+    """IDE 扩展里 git 走的是 PowerShell 工具,不能只认 Bash。"""
+    import io
+
+    monkeypatch.setattr(sc, "collect_findings", lambda command: [sc.Finding("x", "y", "z")])
+    monkeypatch.setattr(
+        sys, "stdin",
+        io.StringIO('{"tool_name":"PowerShell","tool_input":{"command":"git push"}}'),
+    )
+    assert sc.main() == 2

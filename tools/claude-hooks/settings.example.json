@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/sensitive_check.py\"",

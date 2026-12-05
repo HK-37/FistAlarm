@@ -15,6 +15,9 @@
 仓库内的源文件就在 `tools/claude-hooks/`;装到本机 `.claude/hooks/` 运行
 `python tools/claude-hooks/install.py`。改完这里记得重跑一次安装。
 
+本机私有规则(公司域名、内部系统名这类)放在 `.claude/sensitive-rules.json`,
+不写进本文件——那些字串本身就是秘密,而本文件随公开仓库分发。
+
 设计约束(和项目其他钩子一致):
     - 零依赖、快:纯正则,不联网,不读大文件
     - 误报要能一键绕过,不能把人卡死
@@ -29,9 +32,12 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 ROOT = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 SKIP_ENV = "FISTALARM_SKIP_SENSITIVE_CHECK"
+RULES_ENV = "FISTALARM_SENSITIVE_RULES"
+LOCAL_RULES = Path(ROOT) / ".claude" / "sensitive-rules.json"
 MAX_DIFF_BYTES = 2 * 1024 * 1024  # 超过 2MB 的 diff 只看文件名,不逐行扫
 
 # 每次 commit / push / merge 都要过一遍。
@@ -67,20 +73,56 @@ def _patterns() -> list[tuple[str, re.Pattern[str], bool]]:
     否则人找不到该改哪儿。
     """
     patterns: list[tuple[str, re.Pattern[str], bool]] = [
-        ("本机绝对路径", re.compile(r"[A-Za-z]:\\Users\\[^\\\s\"']+"), False),
+        # Windows 盘符路径:不只 \Users\ 下,项目目录本身同样会暴露本机结构
+        ("本机绝对路径", re.compile(r"[A-Za-z]:\\(?:Users|Softwares?|Developments?|Projects?|Work|Code|Desktop|Documents)\\[^\s\"']+", re.I), False),
         ("本机绝对路径", re.compile(r"/[A-Za-z]/Users/[^/\s\"']+"), False),
         ("本机绝对路径", re.compile(r"/(?:home|Users)/[^/\s\"']+"), False),
+        # WSL / Git-Bash 的盘符写法同样会把本机目录结构公开
+        ("本机绝对路径", re.compile(r"/mnt/[A-Za-z]/[^\s\"']+"), False),
+        ("本机绝对路径", re.compile(r"(?:^|[\s\"'(=])/[A-Za-z]/(?:Softwares?|Developments?|Projects?|Work|Code|Desktop|Documents)/"), False),
         ("GitHub 令牌", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), True),
         ("API 密钥", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), True),
         ("API 密钥", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), True),
         ("私钥", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), True),
         ("疑似口令", re.compile(r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key)\b\s*[:=]\s*[\"'][^\"']{6,}[\"']"), True),
-        ("公司信息", re.compile(r"(?i)@example\.com|\.example\.com|internal-platform"), False),
         ("内网地址", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b"), False),
     ]
+    # 公司域名、内部系统名这类规则本身不能写在这里(源码公开),从本机文件读
+    patterns.extend(_local_patterns())
     for name in _username_variants():
         patterns.append(("本机用户名", re.compile(rf"(?i)\b{re.escape(name)}\b"), False))
     return patterns
+
+
+def _local_patterns() -> list[tuple[str, re.Pattern[str], bool]]:
+    """本机私有规则:公司域名、内部系统名等。
+
+    为什么不写进源码:要匹配的字串本身就是敏感信息,写进 `_patterns()` 等于
+    把它们钉死在公开仓库里。改放 `.claude/sensitive-rules.json`(已被 .gitignore
+    排除),格式:
+
+        {"patterns": [{"category": "公司信息",
+                       "regex": "@example\\\\.com",
+                       "redact": false}]}
+
+    文件不存在、JSON 坏了、某条正则写错,都只跳过那一条,不影响其他检查。
+    """
+    path = Path(os.environ.get(RULES_ENV) or LOCAL_RULES)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(raw, dict):
+        return []
+    loaded: list[tuple[str, re.Pattern[str], bool]] = []
+    for item in raw.get("patterns") or []:
+        try:
+            loaded.append(
+                (str(item["category"]), re.compile(str(item["regex"])), bool(item.get("redact", False)))
+            )
+        except Exception:
+            continue
+    return loaded
 
 
 # 这些文件/目录不该进公开仓库(运行时数据、打包产物、密钥)
@@ -238,7 +280,7 @@ def main() -> int:
     except Exception:
         return 0
 
-    if payload.get("tool_name") != "Bash":
+    if payload.get("tool_name") not in ("Bash", "PowerShell"):
         return 0
     command = str((payload.get("tool_input") or {}).get("command") or "")
     if not needs_check(command):

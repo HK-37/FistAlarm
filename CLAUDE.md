@@ -60,6 +60,8 @@
   确认是误报时,命令前加 `FISTALARM_SKIP_SENSITIVE_CHECK=1` 放行。
 - **敏感检查的源文件在 `tools/claude-hooks/`**,本机 `.claude/hooks/` 那份是安装出来的副本。
   改规则要改源文件,然后跑 `python tools/claude-hooks/install.py` 重新安装;不要直接改副本。
+- **公司域名、内部系统名这类规则不在源码里**——它们写在本机 `.claude/sensitive-rules.json`
+  (已被 `.gitignore` 排除)。源码只放通用规则,因为源码本身是公开的。
 
 ---
 
