@@ -18,7 +18,7 @@
 - **提醒文案、拳头停留时长都可配**——在管理界面里改,改完即时生效。
 - **截图失败也能响**——全屏独占程序等场景截不到图时,自动降级为纯黑背景,提醒照常。
 - **托盘常驻**——托盘菜单能看"接下来要响的几条"、开管理界面、试播。
-- **检查更新**——启动后和之后每天自动在后台查一次 GitHub 上有没有新版本,有就在托盘菜单里出现下载入口(不弹框打扰);在托盘菜单手动点"检查更新"会弹对话框告诉你结果,有新版时可一键打开下载页。只提醒,不会自动下载或替换程序。
+- **自动更新**——启动后和之后每天自动在后台查一次 GitHub 上有没有新版本;有就静默下好,托盘菜单里出现「重启并更新」,点一下确认即完成替换并重启,不用去网页下载。自动检查本身不会重启程序。托盘菜单手动点"检查更新"时,有新版会直接问"是否现在下载并自动更新"。
 - **开机自启**——管理界面一个勾选框,勾上就在当前用户的注册表 Run 键里登记,开机自动常驻托盘;取消即删除。不需要管理员权限。
 - **一个 exe 两种模式**——托盘常驻与动画播放共用同一个可执行文件。
 
@@ -69,6 +69,7 @@ python -m PyInstaller FistAlarm.spec --noconfirm
 | 闹钟列表 | `%APPDATA%\FistAlarm\alarms.json` |
 | 播放日志 | `%APPDATA%\FistAlarm\player.log` |
 | 托盘日志(检查更新等) | `%APPDATA%\FistAlarm\tray.log` |
+| 下载好的新版(临时) | `%APPDATA%\FistAlarm\update\`(装完或下次启动自动清掉) |
 | 截图缓存 | `%APPDATA%\FistAlarm\shots\` |
 | 闹钟用的图片/视频 | `%APPDATA%\FistAlarm\media\`(没有闹钟引用的文件会在保存时自动清掉) |
 
@@ -88,7 +89,8 @@ fistalarm/
 ├── player.py         播放计划(StrikePlan)+ 拉起播放器子进程 / 管理窗口子进程,读退出码
 ├── runner.py         编排:对表 → 拼播放计划(截图或素材)→ 播放
 ├── tray.py           托盘常驻(后台线程跑调度,文件变了就重新读盘)
-├── updater.py        检查更新(读 GitHub releases/latest 的跳转地址,和本地版本比较)
+├── updater.py        检查更新(读 GitHub releases/latest 的跳转地址,和本地版本比较)+ 下载新版 exe
+├── installer.py      自动替换:拉起新版进程,等旧进程退出后换掉 exe 并重启
 ├── strike_player.py  播放器:每块屏一个全屏窗口 + WebView2,任一屏关闭即全部关闭
 ├── procutil.py       进程工具:单实例锁等
 ├── autostart.py      开机自启(读写当前用户注册表 Run 键)
@@ -114,8 +116,9 @@ fistalarm/
 python -m pytest tests/ -q
 ```
 
-199 个用例,覆盖跨日、跨周(周末跳过)、月末、年末、间隔模式各种边界、单次闹钟生命周期、
-截图失败降级、同分钟内不重复触发、多进程共享文件不互相覆盖、检查更新的版本比较与提醒规则、开机自启开关等。
+323 个用例,覆盖跨日、跨周(周末跳过)、月末、年末、间隔模式各种边界、单次闹钟生命周期、
+截图失败降级、同分钟内不重复触发、多进程共享文件不互相覆盖、检查更新的版本比较与提醒规则、
+自动下载的校验与替换流程(等旧进程退出、失败回滚到旧版)、开机自启开关等。
 
 动画是视觉产物,靠 `--test` 人工验收,不适合断言。
 
@@ -137,7 +140,11 @@ python -m pytest tests/ -q
 
 tag 必须是 `v` 加纯数字(如 `v0.2.0`)。不要勾选 Pre-release:GitHub 不把预发布版当作"最新版",用户就收不到提醒。
 
-检查更新只访问 `https://github.com/HK-37/FistAlarm/releases/latest`,不上传任何闹钟数据。
+上传的资产**必须叫 `FistAlarm.exe`**:自动更新按 `releases/latest/download/FistAlarm.exe` 取文件,
+改了名字老版本就下不到新版。文件名用 PyInstaller 的默认产物名即可。
+
+检查更新只访问 `https://github.com/HK-37/FistAlarm/releases/latest`,发现新版时再访问
+`.../releases/latest/download/FistAlarm.exe` 下载,不上传任何闹钟数据。
 
 ## 素材说明
 

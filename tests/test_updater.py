@@ -4,6 +4,10 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
+from fistalarm import updater
 from fistalarm.updater import (
     RELEASES_URL,
     CheckResult,
@@ -295,3 +299,149 @@ class TestManualCheckDialog:
         app.run_update_check(manual=False)
         assert shown == []
         assert len(notes) == 1
+
+
+class TestAutoUpdate:
+    """自动更新:发现新版 → 后台下载 → 用户点一下确认 → 退出并替换重启。
+
+    替换动作需要"打包后的 exe + 一个新版 exe 进程",测试里注入假的
+    downloader / applier,重点验证「什么时候下载、什么时候替换、失败怎么办」。
+    """
+
+    @staticmethod
+    def _app(tmp_path, monkeypatch, result, *, answer=True, download=None, can_apply=True):
+        from fistalarm import tray as tray_mod
+        from fistalarm.store import AlarmStore
+        from fistalarm.tray import TrayApp
+
+        monkeypatch.setattr(tray_mod, "default_data_dir", lambda: tmp_path)
+        app = TrayApp(AlarmStore(tmp_path / "alarms.json"))
+        app.update_checker = lambda: result
+
+        shown: list[tuple[str, bool]] = []
+
+        def dialog(title, message, ask):
+            shown.append((message, ask))
+            return answer
+
+        app.dialog = dialog
+        notes: list[str] = []
+        app.notifier = lambda title, msg: notes.append(msg)
+
+        opened: list[bool] = []
+        app.open_download_page = lambda: opened.append(True)
+
+        downloads: list[Path] = []
+        staged = tmp_path / "update" / "FistAlarm.exe"
+        staged.parent.mkdir(exist_ok=True)
+        staged.write_bytes(b"MZ-new")
+
+        def default_download() -> Path:
+            downloads.append(staged)
+            return staged
+
+        app.update_downloader = download if download is not None else default_download
+        applied: list[Path] = []
+        quit_calls: list[bool] = []
+        if can_apply:
+            app.update_applier = lambda path: applied.append(path)
+        app.quit_app = lambda: quit_calls.append(True)
+        return SimpleNamespace(
+            app=app, shown=shown, notes=notes, opened=opened,
+            downloads=downloads, applied=applied, quit_calls=quit_calls, staged=staged,
+        )
+
+    def test_auto_check_downloads_silently(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd)
+        ns.app.run_update_check(manual=False)
+        assert len(ns.downloads) == 1, "自动检查要顺手把新版下下来"
+        assert ns.shown == [], "下载不弹框"
+        assert ns.app.staged_update == ns.staged
+        assert "已下载" in ns.app.update_status_text
+
+    def test_auto_check_does_not_restart_by_itself(self, tmp_path, monkeypatch) -> None:
+        """下载是后台行为,但重启必须用户同意。"""
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd)
+        ns.app.run_update_check(manual=False)
+        assert ns.applied == []
+        assert ns.quit_calls == []
+
+    def test_menu_text_invites_restart_after_download(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd)
+        ns.app.run_update_check(manual=False)
+        assert "重启并更新" in ns.app.update_menu_text()
+
+    def test_install_staged_applies_and_quits(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd, answer=True)
+        ns.app.run_update_check(manual=False)
+        ns.app.install_staged()
+        assert ns.applied == [ns.staged], "把下载好的 exe 交给替换进程"
+        assert ns.quit_calls == [True], "替换前必须先退出托盘,否则 exe 被占用"
+
+    def test_install_staged_respects_no(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd, answer=False)
+        ns.app.run_update_check(manual=False)
+        ns.app.install_staged()
+        assert ns.applied == [] and ns.quit_calls == []
+
+    def test_install_without_download_downloads_first(self, tmp_path, monkeypatch) -> None:
+        """用户直接在菜单里点"更新"(还没下过)。"""
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd, answer=True)
+        ns.app.update_info = upd
+        ns.app.install_staged()
+        assert len(ns.downloads) == 1 and ns.applied == [ns.staged]
+
+    def test_manual_check_yes_downloads_and_installs(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd, answer=True)
+        ns.app.run_update_check(manual=True)
+        assert ns.shown and ns.shown[0][1] is True
+        assert "下载" in ns.shown[0][0]
+        assert ns.applied == [ns.staged] and ns.quit_calls == [True]
+        assert ns.opened == [], "能自动更新就不要再去开浏览器"
+
+    def test_manual_check_no_does_nothing(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd, answer=False)
+        ns.app.run_update_check(manual=True)
+        assert ns.downloads == [] and ns.applied == []
+
+    def test_download_failure_keeps_app_running(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+
+        def boom() -> Path:
+            raise updater.UpdateError("连不上")
+
+        ns = self._app(tmp_path, monkeypatch, upd, download=boom)
+        ns.app.run_update_check(manual=False)  # 不能把异常抛出来
+        assert ns.app.staged_update is None
+        assert "下载失败" in ns.app.update_status_text
+        ns.app.run_update_check(manual=True)
+        assert any("下载失败" in msg for msg, _ask in ns.shown)
+        assert ns.applied == []
+
+    def test_download_failure_is_logged(self, tmp_path, monkeypatch) -> None:
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+
+        def boom() -> Path:
+            raise updater.UpdateError("磁盘满了")
+
+        ns = self._app(tmp_path, monkeypatch, upd, download=boom)
+        ns.app.run_update_check(manual=False)
+        assert "磁盘满了" in (tmp_path / "tray.log").read_text(encoding="utf-8")
+
+    def test_source_run_falls_back_to_download_page(self, tmp_path, monkeypatch) -> None:
+        """源码运行没有可替换的 exe:退回"打开下载页",不能在菜单里画饼。"""
+        upd = CheckResult("update", latest="v0.3.0", url=TAG_URL)
+        ns = self._app(tmp_path, monkeypatch, upd, answer=True, can_apply=False)
+        ns.app.run_update_check(manual=False)
+        assert ns.downloads == []
+        assert "下载" in ns.app.update_menu_text()
+        ns.app.run_update_check(manual=True)
+        assert ns.opened == [True], "点了「是」还是去开下载页"

@@ -52,6 +52,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check-update", action="store_true", help="检查一次更新,结果写入 tray.log(诊断用)"
     )
+    parser.add_argument(
+        "--apply-update",
+        metavar="目标exe",
+        default=None,
+        help="替换模式:把本进程(新版 exe)换到目标 exe 的位置再拉起(托盘内部调用)",
+    )
+    parser.add_argument(
+        "--wait-pid", metavar="PID", type=int, default=0,
+        help="配合 --apply-update:先等这个进程退出,再替换",
+    )
     parser.add_argument("--list", action="store_true", help="打印现有闹钟")
     parser.add_argument("--add", metavar="HH:MM", help="新增一条每天重复的闹钟")
     parser.add_argument("--message", metavar="文字", default="", help="配合 --add 使用")
@@ -76,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_strike(
             args.strike, Path(args.shot) if args.shot else None, args.hold
         )
+    if args.apply_update is not None:
+        return _run_apply_update(Path(args.apply_update), args.wait_pid)
     if args.test:
         return _run_preview()
     if args.manage:
@@ -190,6 +202,41 @@ def _run_check_update() -> int:
     line = f"命令行检查结果:status={result.status} latest={result.latest} error={result.error}"
     tray_log(line)
     print(line)
+    return 0
+
+
+def _update_error_box(message: str) -> None:
+    """替换失败时的提示。exe 没有控制台,不弹框用户就永远不知道。"""
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            f"自动更新没有完成:{message}\n\n旧版本仍可正常使用。",
+            "拳头闹钟 - 更新失败",
+            0x10 | 0x40000,  # MB_ICONERROR | MB_TOPMOST
+        )
+    except Exception:
+        pass
+
+
+def _run_apply_update(target: Path, wait_pid: int) -> int:
+    """替换模式:本进程是刚下载的新版,负责把旧 exe 换掉再拉起它。"""
+    from . import installer
+    from .tray import tray_log
+
+    tray_log(f"替换模式启动:目标={target} 等待 PID={wait_pid}")
+    new_exe = installer.current_exe()
+    if new_exe is None:
+        tray_log("替换模式:当前不是打包后的 exe,放弃")
+        return EXIT_ERROR
+    try:
+        installer.apply_update(new_exe, target, wait_pid)
+    except Exception as exc:
+        tray_log(f"自动更新失败:{exc!r}")
+        _update_error_box(str(exc) or exc.__class__.__name__)
+        return EXIT_ERROR
+    tray_log("自动更新完成:新版已就位并拉起")
     return 0
 
 

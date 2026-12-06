@@ -1,7 +1,7 @@
-"""检查更新:问 GitHub「最新正式版是哪个」,和本地版本比较。
+"""检查并下载更新:问 GitHub「最新正式版是哪个」,和本地版本比较,再把新版 exe 下下来。
 
-只检查、只提醒,不自动下载替换(Windows 上运行中的 exe 不能覆盖自己,
-且"程序自己下 exe 换掉自己"容易被安全软件拦截)。
+替换 exe 的动作不在这里(见 installer.py):Windows 上运行中的 exe 不能覆盖自己,
+必须由新版 exe 另起一个进程,等旧进程退出后再换。
 
 取最新版本走网页跳转而不是 GitHub API:
     GET https://github.com/<repo>/releases/latest
@@ -10,6 +10,9 @@
 API 匿名调用按出口 IP 限每小时 60 次,公司网络出口 IP 是共用的,
 实测早被用光(返回 rate limit exceeded);网页跳转不受这个限制。
 预发布(Pre-release)版本不会被 GitHub 当成 latest,所以不会被提醒。
+
+下载同理走 `releases/latest/download/<资产名>`,这个地址由 GitHub 直接跳转到
+最新正式版的同名资产,不用知道 tag,也不受 API 限流。
 """
 from __future__ import annotations
 
@@ -17,7 +20,8 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Callable
+from pathlib import Path
+from typing import BinaryIO, Callable
 from urllib.parse import unquote
 
 from . import __version__
@@ -26,8 +30,19 @@ REPO = "HK-37/FistAlarm"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 LATEST_URL = f"{RELEASES_URL}/latest"
 
+# 发版时上传的资产必须叫这个名字,`releases/latest/download/<名字>` 才能取到。
+ASSET_NAME = "FistAlarm.exe"
+LATEST_ASSET_URL = f"{RELEASES_URL}/latest/download/{ASSET_NAME}"
+
+# 真实安装包几十 MB;比这还小的一定不是 exe(比如 GitHub 的 404 页面)。
+MIN_EXE_BYTES = 1 << 20
+
 _TAG_RE = re.compile(r"/releases/tag/([^/?#]+)$")
 _VERSION_RE = re.compile(r"v?(\d+(?:\.\d+)*)")
+
+
+class UpdateError(Exception):
+    """下载/校验失败。消息会原样显示给用户,所以要写得能看懂。"""
 
 
 @dataclass
@@ -117,3 +132,60 @@ def check_for_update(
     if remote > local:
         return CheckResult("update", latest=tag, url=location)
     return CheckResult("latest", latest=tag)
+
+
+# ------------------------------ 下载 ------------------------------
+
+def _open_stream(url: str, timeout: float) -> BinaryIO:
+    """打开一个可读的字节流。单独拿出来,测试里换成 BytesIO。"""
+    req = urllib.request.Request(
+        url, method="GET", headers={"User-Agent": f"FistAlarm/{__version__}"}
+    )
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def looks_like_exe(head: bytes, size: int) -> bool:
+    """MZ 头 + 大小够大,才算拿到的是安装包。
+
+    没有签名,校验不了内容;这里只挡"下载到的是错误页/半截文件"这类事故。
+    """
+    return head[:2] == b"MZ" and size >= MIN_EXE_BYTES
+
+
+def download_update(
+    dest_dir: Path,
+    *,
+    open_stream: Callable[[str, float], BinaryIO] | None = None,
+    timeout: float = 120.0,
+    chunk_size: int = 1 << 16,
+) -> Path:
+    """把最新正式版的 exe 下载到 dest_dir,返回文件路径。失败抛 UpdateError。
+
+    先写 `<名字>.part`,校验通过再改名——中途断网/被掐断不会留下一个
+    "看起来像安装包"的半成品。
+    """
+    opener = open_stream or _open_stream
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / ASSET_NAME
+    part = dest.with_name(dest.name + ".part")
+
+    head = b""
+    total = 0
+    try:
+        with opener(LATEST_ASSET_URL, timeout) as resp, part.open("wb") as out:
+            while chunk := resp.read(chunk_size):
+                if not head:
+                    head = chunk[:2]
+                out.write(chunk)
+                total += len(chunk)
+    except Exception as exc:
+        part.unlink(missing_ok=True)
+        raise UpdateError(str(exc) or exc.__class__.__name__) from exc
+
+    if not looks_like_exe(head, total):
+        part.unlink(missing_ok=True)
+        raise UpdateError("下载到的不是有效的安装包")
+
+    part.replace(dest)
+    return dest
+
