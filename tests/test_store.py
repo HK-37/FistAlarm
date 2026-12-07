@@ -281,3 +281,124 @@ class TestCrossProcessOverwrite:
         tray_mem.save()
         reloaded = AlarmStore(path); reloaded.load()
         assert reloaded.default_message == "该起来活动啦", "reload 后不该覆盖用户修改"
+
+
+class TestPreserveUnknownFields:
+    """跨版本混用时不能丢数据。
+
+    真实事故:新版 0.5.0 的闹钟文件里存了 mode/media_file(视频提醒),被旧版 0.3.0
+    打开保存后,这两个字段被丢掉,用户设置的视频变回了默认动画。
+    修法:读的时候把不认识的字段原样收起来,写的时候再原样写回去。
+    """
+
+    def test_alarm_unknown_field_survives_load_save(self, tmp_path) -> None:
+        path = tmp_path / "alarms.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "alarms": [
+                        {
+                            "id": "abc123",
+                            "time": "09:00",
+                            "repeat": "interval",
+                            "interval_minutes": 60,
+                            "future_field": {"a": 1},
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        store = AlarmStore(path)
+        store.load()
+        store.save()
+
+        saved = json.loads(path.read_text(encoding="utf-8"))["alarms"][0]
+        assert saved["future_field"] == {"a": 1}
+
+    def test_file_level_unknown_field_survives_load_save(self, tmp_path) -> None:
+        path = tmp_path / "alarms.json"
+        path.write_text(
+            json.dumps({"version": 2, "future_config": "x", "alarms": []}),
+            encoding="utf-8",
+        )
+
+        store = AlarmStore(path)
+        store.load()
+        store.save()
+
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["future_config"] == "x"
+        assert saved["version"] == 2
+
+    def test_known_fields_win_over_preserved_ones(self, tmp_path) -> None:
+        """保留下来的字段不能反过来盖掉本版本认识的字段。"""
+        path = tmp_path / "alarms.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "alarms": [
+                        {
+                            "id": "abc123",
+                            "time": "09:00",
+                            "repeat": "daily",
+                            "message": "改过的文案",
+                            "future_field": 1,
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        store = AlarmStore(path)
+        store.load()
+        store.alarms[0].message = "又改一次"
+        store.save()
+
+        saved = json.loads(path.read_text(encoding="utf-8"))["alarms"][0]
+        assert saved["message"] == "又改一次"
+        assert saved["future_field"] == 1
+
+    def test_ui_edit_keeps_unknown_fields_of_that_alarm(self, tmp_path) -> None:
+        """界面编辑一条闹钟时,前端不知道的新版字段也要留住。
+
+        界面提交的是它认识的字段,replace() 若直接整条换掉,新版字段就没了。
+        """
+        path = tmp_path / "alarms.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "alarms": [
+                        {
+                            "id": "abc123",
+                            "time": "09:00",
+                            "repeat": "daily",
+                            "message": "旧文案",
+                            "future_field": {"a": 1},
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        store = AlarmStore(path)
+        store.load()
+        # 模拟界面提交:只带已知字段,不带 future_field
+        edited = Alarm.from_dict(
+            {"id": "abc123", "time": "10:00", "repeat": "daily", "message": "新文案"}
+        )
+        store.replace(edited)
+        store.save()
+
+        saved = json.loads(path.read_text(encoding="utf-8"))["alarms"][0]
+        assert saved["time"] == "10:00"
+        assert saved["future_field"] == {"a": 1}

@@ -21,6 +21,14 @@ from .models import Alarm
 APP_DIR_NAME = "FistAlarm"
 DATA_FILE_NAME = "alarms.json"
 
+# 配置文件格式版本。锦上添花用,目前唯一作用是让读文件的人知道结构。
+FILE_FORMAT_VERSION = 1
+
+# 本版本负责写的顶层键。其余键(含更高的 version)由其他版本所写,读进 extra 原样保留。
+_FILE_KNOWN_KEYS: frozenset[str] = frozenset(
+    {"default_message", "fist_hold_seconds", "alarms"}
+)
+
 # 某条闹钟没填备注时,碎屏动画上显示的兜底文案。
 # 可在配置界面里改,改后写进 alarms.json 的 default_message 字段。
 FACTORY_DEFAULT_MESSAGE = "改起来活动活动了！"
@@ -63,6 +71,9 @@ class AlarmStore:
         self.default_message: str = FACTORY_DEFAULT_MESSAGE
         # 拳头停留时长(秒),同为文件级配置。
         self.fist_hold_seconds: float = FACTORY_FIST_HOLD_SECONDS
+        # 文件顶层本版本不认识的键(含更高的 version 号),原样保留、保存时写回。
+        # 和 Alarm.extra 同一个道理:别让旧版把新版的整份配置抹掉。
+        self.extra: dict = {}
 
     def message_for(self, alarm: Alarm) -> str:
         """这条闹钟最终要显示的文案:自己的备注优先,空则用全局默认。"""
@@ -85,6 +96,11 @@ class AlarmStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             items = raw.get("alarms", []) if isinstance(raw, dict) else raw
             self.alarms = [Alarm.from_dict(item) for item in items]
+            self.extra = (
+                {k: v for k, v in raw.items() if k not in _FILE_KNOWN_KEYS}
+                if isinstance(raw, dict)
+                else {}
+            )
             if isinstance(raw, dict) and isinstance(raw.get("default_message"), str):
                 # 空字符串没意义,回退到出厂文案
                 self.default_message = raw["default_message"].strip() or FACTORY_DEFAULT_MESSAGE
@@ -109,12 +125,16 @@ class AlarmStore:
 
     def to_json(self) -> str:
         """序列化成 JSON 文本。ensure_ascii=False 让中文备注可读。"""
-        payload = {
-            "version": 1,
-            "default_message": self.default_message,
-            "fist_hold_seconds": self.fist_hold_seconds,
-            "alarms": [a.to_dict() for a in self.alarms],
-        }
+        # 先铺不认识的键再覆盖认识的键,规则同 Alarm.to_dict。
+        # version 不归本版本管:文件若被更新的版本写成了 2,这里不能把它改回 1。
+        payload = {"version": FILE_FORMAT_VERSION, **self.extra}
+        payload.update(
+            {
+                "default_message": self.default_message,
+                "fist_hold_seconds": self.fist_hold_seconds,
+                "alarms": [a.to_dict() for a in self.alarms],
+            }
+        )
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def save(self) -> None:
@@ -146,6 +166,10 @@ class AlarmStore:
         """用同 id 的新对象替换旧的,返回是否找到。"""
         for index, existing in enumerate(self.alarms):
             if existing.id == alarm.id:
+                # 界面提交的只有它认识的字段。不把原对象里保留下来的字段带过去,
+                # 用户在界面上改一次时间,新版写的其他字段就跟着丢了。
+                if existing.extra:
+                    alarm.extra = {**existing.extra, **alarm.extra}
                 self.alarms[index] = alarm
                 return True
         return False

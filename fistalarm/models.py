@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime, time
 from enum import StrEnum
 
@@ -87,6 +87,12 @@ class Alarm:
     # 视频声音:默认有声,可勾静音。
     muted: bool = False
 
+    # 本版本不认识的字段,读文件时原样收在这里,保存时再写回去。
+    # 为什么要有它:新版加的字段被旧版打开一次就会丢。真实发生过——0.5.0 存的
+    # mode/media_file 被 0.3.0 读一遍再存,用户的视频设置变回默认动画。
+    # 由于 0.3.0 早于这个字段,那次事故无法挽回,但以后升级/回退不会再丢。
+    extra: dict = field(default_factory=dict)
+
     def __post_init__(self) -> None:
         # 允许从 JSON 传字符串进来(JSON 里没有 enum 和 time 对象)
         if isinstance(self.repeat, str):
@@ -155,13 +161,18 @@ class Alarm:
 
     def to_dict(self) -> dict:
         """转成可json.dumps 的普通 dict。只写非空字段,让文件保持可读。"""
-        data: dict = {
-            "id": self.id,
-            "time": self.time.strftime("%H:%M"),
-            "repeat": str(self.repeat),
-            "message": self.message,
-            "enabled": self.enabled,
-        }
+        # 先铺上"本版本不认识的字段",后面认识的字段再覆盖过去:
+        # 一是保证跨版本不丢数据,二是保证本版本认识的值永远以本版本为准。
+        data: dict = dict(self.extra)
+        data.update(
+            {
+                "id": self.id,
+                "time": self.time.strftime("%H:%M"),
+                "repeat": str(self.repeat),
+                "message": self.message,
+                "enabled": self.enabled,
+            }
+        )
         if self.on_date is not None:
             data["on_date"] = self.on_date.isoformat()
         if self.weekdays:
@@ -183,8 +194,9 @@ class Alarm:
 
     @classmethod
     def from_dict(cls, data: dict) -> Alarm:
-        """从 JSON 读回的 dict 还原。未知字段忽略,缺失字段用默认值。"""
+        """从 JSON 读回的 dict 还原。缺失字段用默认值,不认识的字段收进 extra。"""
         return cls(
+            extra={k: v for k, v in data.items() if k not in _ALARM_KNOWN_KEYS},
             id=data.get("id") or uuid.uuid4().hex[:12],
             time=data["time"],
             repeat=data.get("repeat", RepeatKind.DAILY),
@@ -218,6 +230,13 @@ class Alarm:
                 return f"{start}~{self.active_end.strftime('%H:%M')} 每{self.interval_minutes}分钟"
             return f"{start} 起每{self.interval_minutes}分钟"
         return "、".join(WEEKDAY_NAMES[d] for d in self.weekdays)
+
+
+# Alarm 认识的字段名。从 dataclass 字段表推导,以后加字段无需同步改这里;
+# 不在表里的键视为"其他版本写的",收进 extra 原样保留。
+_ALARM_KNOWN_KEYS: frozenset[str] = frozenset(
+    f.name for f in fields(Alarm) if f.name != "extra"
+)
 
 
 def clamp_text_delay(value) -> float:
