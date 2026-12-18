@@ -1,6 +1,6 @@
 # FistAlarm — 拳头闹钟
 
-> Windows 桌面「久坐提醒 / 闹钟」。到点后屏幕会被一只拳头砸碎,碎片飞散,再浮现提醒文字——用一记"实感冲击"提醒你起来活动,而不是温吞吞弹个框。
+> 桌面「久坐提醒 / 闹钟」(Windows / macOS)。到点后屏幕会被一只拳头砸碎,碎片飞散,再浮现提醒文字——用一记"实感冲击"提醒你起来活动,而不是温吞吞弹个框。
 
 ```
     拳头砸入  →  冲击波 + 裂纹蔓延  →  截图像玻璃一样碎成多边形掉落  →  显示提醒
@@ -19,17 +19,25 @@
 - **截图失败也能响**——全屏独占程序等场景截不到图时,自动降级为纯黑背景,提醒照常。
 - **托盘常驻**——托盘菜单能看"接下来要响的几条"、开管理界面、试播。
 - **自动更新**——启动后和之后每天自动在后台查一次 GitHub 上有没有新版本;有就静默下好,托盘菜单里出现「重启并更新」,点一下确认即完成替换并重启,不用去网页下载。自动检查本身不会重启程序。托盘菜单手动点"检查更新"时,有新版会直接问"是否现在下载并自动更新"。
-- **开机自启**——管理界面一个勾选框,勾上就在当前用户的注册表 Run 键里登记,开机自动常驻托盘;取消即删除。不需要管理员权限。
-- **一个 exe 两种模式**——托盘常驻与动画播放共用同一个可执行文件。
+- **开机自启**——管理界面一个勾选框,勾上即登记开机启动(Windows 写当前用户注册表 Run 键,macOS 写 LaunchAgent),开机自动常驻托盘;取消即删除。不需要管理员权限。
+- **Windows / macOS 双平台**——Windows 是一个 exe 两种模式;macOS 是一个 `.app`,支持 Apple Silicon 与 Intel。
 
 ## 安装与运行
 
-### 方式一:直接用打包好的 exe
+### 方式一:直接用打包好的安装包
 
-从 [Releases](../../releases) 下载 `FistAlarm.exe`,双击即可。托盘出现拳头图标后,右键 → 闹钟管理。
+**Windows**:从 [Releases](../../releases) 下载 `FistAlarm.exe`,双击即可。托盘出现拳头图标后,右键 → 闹钟管理。
 
 Windows 上需要 WebView2 运行时——Win11 自带;Win10 若缺失,装一次
 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 即可。
+
+**macOS**(最低 macOS 13):
+- Apple Silicon 下载 `FistAlarm-macOS-arm64.zip`,Intel 下载 `FistAlarm-macOS-x64.zip`。
+- 解压得到 `FistAlarm.app`,拖进「应用程序」。
+- 本程序**没有 Apple 开发者签名**。首次打开请右键 →「打开」,或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+- 首次触发提醒(或试播)时,系统会要求授予「屏幕录制」权限:到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 FistAlarm,然后**重启程序**。没授权时会退回纯黑背景,提醒照常响。
+- 自动更新后(每次替换 app),屏幕录制权限可能需要重新勾选一次——这是未签名应用的系统限制。
+- 菜单栏出现拳头图标后,点击 →「闹钟管理…」。
 
 ### 方式二:从源码运行
 
@@ -54,7 +62,9 @@ python -m fistalarm --add 09:00 --message "开晨会"
 python -m fistalarm --check-update
 ```
 
-### 自己打包 exe
+### 自己打包
+
+**Windows**:
 
 ```bash
 python -m pip install pyinstaller
@@ -62,16 +72,31 @@ python -m PyInstaller FistAlarm.spec --noconfirm
 # 产物:dist/FistAlarm.exe
 ```
 
+**macOS**(双架构):
+
+```bash
+python -m pip install -r requirements-dev.txt
+
+# 只打当前架构
+python tools/build_macos.py
+
+# 两个架构都打(需要另一个 x86_64 的 Python 环境,见 docs/开发环境.md)
+python tools/build_macos.py --all --x64-python /path/to/x64-venv/bin/python
+# 产物:dist/FistAlarm-macOS-arm64.zip、dist/FistAlarm-macOS-x64.zip
+```
+
 ## 数据与日志
 
-| 内容 | 位置 |
-|------|------|
-| 闹钟列表 | `%APPDATA%\FistAlarm\alarms.json` |
-| 播放日志 | `%APPDATA%\FistAlarm\player.log` |
-| 托盘日志(检查更新等) | `%APPDATA%\FistAlarm\tray.log` |
-| 下载好的新版(临时) | `%APPDATA%\FistAlarm\update\`(装完或下次启动自动清掉) |
-| 截图缓存 | `%APPDATA%\FistAlarm\shots\` |
-| 闹钟用的图片/视频 | `%APPDATA%\FistAlarm\media\`(没有闹钟引用的文件会在保存时自动清掉) |
+Windows 的数据目录是 `%APPDATA%\FistAlarm\`;macOS 是 `~/Library/Application Support/FistAlarm/`。里面放的东西一样:
+
+| 内容 | 文件名 |
+|------|--------|
+| 闹钟列表 | `alarms.json` |
+| 播放日志 | `player.log` |
+| 托盘日志(检查更新等) | `tray.log` |
+| 下载好的新版(临时) | `update/`(装完或下次启动自动清掉) |
+| 截图缓存 | `shots/` |
+| 闹钟用的图片/视频 | `media/`(没有闹钟引用的文件会在保存时自动清掉) |
 
 `alarms.json` 是可读的 JSON,可以直接手改。文件损坏时程序不会静默覆盖,而是改名成
 `alarms.json.bak-<时间戳>` 保留下来,再以空列表启动——闹钟不会因为一次解析错误就永久消失。
@@ -90,10 +115,11 @@ fistalarm/
 ├── runner.py         编排:对表 → 拼播放计划(截图或素材)→ 播放
 ├── tray.py           托盘常驻(后台线程跑调度,文件变了就重新读盘)
 ├── updater.py        检查更新(读 GitHub releases/latest 的跳转地址,和本地版本比较)+ 下载新版 exe
-├── installer.py      自动替换:拉起新版进程,等旧进程退出后换掉 exe 并重启
+├── installer.py      自动替换:拉起新版进程,等旧进程退出后换掉 exe / .app 并重启
+├── dialog.py         跨平台消息框(Windows MessageBoxW / macOS NSAlert)
 ├── strike_player.py  播放器:每块屏一个全屏窗口 + WebView2,任一屏关闭即全部关闭
 ├── procutil.py       进程工具:单实例锁等
-├── autostart.py      开机自启(读写当前用户注册表 Run 键)
+├── autostart.py      开机自启(Windows 注册表 Run 键 / macOS LaunchAgent)
 ├── paths.py          资源路径(兼容源码运行与 PyInstaller 打包)
 ├── ui/
 │   ├── strike.html     提醒页面:碎屏动画(Voronoi 切割 + Canvas)/ 图片 / 视频
@@ -116,7 +142,7 @@ fistalarm/
 python -m pytest tests/ -q
 ```
 
-323 个用例,覆盖跨日、跨周(周末跳过)、月末、年末、间隔模式各种边界、单次闹钟生命周期、
+366 个用例,覆盖跨日、跨周(周末跳过)、月末、年末、间隔模式各种边界、单次闹钟生命周期、
 截图失败降级、同分钟内不重复触发、多进程共享文件不互相覆盖、检查更新的版本比较与提醒规则、
 自动下载的校验与替换流程(等旧进程退出、失败回滚到旧版)、开机自启开关等。
 
@@ -140,8 +166,13 @@ python -m pytest tests/ -q
 
 tag 必须是 `v` 加纯数字(如 `v0.2.0`)。不要勾选 Pre-release:GitHub 不把预发布版当作"最新版",用户就收不到提醒。
 
-上传的资产**必须叫 `FistAlarm.exe`**:自动更新按 `releases/latest/download/FistAlarm.exe` 取文件,
-改了名字老版本就下不到新版。文件名用 PyInstaller 的默认产物名即可。
+上传的资产名是固定的(自动更新按 `releases/latest/download/<资产名>` 取文件):
+
+- Windows:`FistAlarm.exe`(老版本客户端只认这个名字,不能改)
+- macOS Apple Silicon:`FistAlarm-macOS-arm64.zip`
+- macOS Intel:`FistAlarm-macOS-x64.zip`
+
+macOS 的 zip 用 `tools/build_macos.py` 生成,里面是 `FistAlarm.app`。
 
 检查更新只访问 `https://github.com/HK-37/FistAlarm/releases/latest`,发现新版时再访问
 `.../releases/latest/download/FistAlarm.exe` 下载,不上传任何闹钟数据。

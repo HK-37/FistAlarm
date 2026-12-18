@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -49,7 +50,14 @@ def clamp_hold_seconds(value: float) -> float:
 
 
 def default_data_dir() -> Path:
-    """返回数据目录。优先 %APPDATA%,取不到时退回到用户主目录。"""
+    """返回数据目录。
+
+    Windows 用 %APPDATA%\\FistAlarm;
+    macOS 按系统惯例用 ~/Library/Application Support/FistAlarm;
+    取不到时退回到用户主目录下的隐藏目录。
+    """
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_DIR_NAME
     base = os.environ.get("APPDATA")
     if base:
         return Path(base) / APP_DIR_NAME

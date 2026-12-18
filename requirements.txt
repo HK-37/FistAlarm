@@ -13,3 +13,10 @@ pywebview>=5.0
 pystray>=0.19
 mss>=9.0
 Pillow>=10.0
+
+# macOS 专用:pywebview/pystray/mss 在 macOS 上本来也会拉 PyObjC,
+# 但本程序直接 import AppKit / Quartz(窗口层级、屏幕权限、消息框),显式声明。
+pyobjc-core>=9.0; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=9.0; sys_platform == "darwin"
+pyobjc-framework-WebKit>=9.0; sys_platform == "darwin"
+pyobjc-framework-Quartz>=9.0; sys_platform == "darwin"

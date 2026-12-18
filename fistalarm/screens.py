@@ -50,8 +50,36 @@ class WindowTarget:
 
 
 def is_primary_window(window: WindowTarget) -> bool:
-    """主显示器在 Windows 上永远位于虚拟桌面原点。"""
+    """主显示器在 Windows 上永远位于虚拟桌面原点。
+
+    macOS 转成截图坐标系后,主屏左上角同样是 (0, 0)。
+    """
     return window.x == 0 and window.y == 0
+
+
+def appkit_frames_to_targets(
+    frames: list[tuple[int, int, int, int]] | tuple[tuple[int, int, int, int], ...],
+) -> list[WindowTarget]:
+    """把 macOS AppKit 的屏幕 frame(左下原点,y 向上)转成截图坐标系(左上原点,y 向下)。
+
+    mss 在 macOS 上返回 CGDisplayBounds(左上原点、y 向下);pywebview 的
+    webview.screens 给的是 NSScreen.frame(左下原点、y 向上)。不转换的话,
+    上下排列的多屏按位置排序时会配错屏。
+    主屏(AppKit 原点 (0, 0))在两种坐标系里左上角都是 (0, 0)。
+    """
+    if not frames:
+        return []
+    main = next((f for f in frames if f[0] == 0 and f[1] == 0), None)
+    main_height = main[3] if main is not None else max(f[1] + f[3] for f in frames)
+    return [
+        WindowTarget(
+            x=int(x),
+            y=int(main_height - (y + height)),
+            width=int(width),
+            height=int(height),
+        )
+        for x, y, width, height in frames
+    ]
 
 
 def pair_shots_with_windows(

@@ -109,3 +109,52 @@ class TestMismatch:
         wp = win(0, 0)
 
         assert pair_shots_with_windows([a, b], [wp]) == [(a, wp)]
+
+
+class TestAppKitCoordinateConversion:
+    """macOS:AppKit 左下原点坐标 → 截图用左上原点坐标。"""
+
+    def test_single_screen(self) -> None:
+        from fistalarm.screens import appkit_frames_to_targets
+
+        assert appkit_frames_to_targets([(0, 0, 1920, 1080)]) == [win(0, 0, 1920, 1080)]
+
+    def test_secondary_right(self) -> None:
+        from fistalarm.screens import appkit_frames_to_targets
+
+        # 主屏 1920x1080 在原点;副屏在右边,AppKit 里 y=0
+        targets = appkit_frames_to_targets([(0, 0, 1920, 1080), (1920, 0, 2560, 1440)])
+        assert targets == [win(0, 0, 1920, 1080), win(1920, -360, 2560, 1440)]
+
+    def test_secondary_below_primary(self) -> None:
+        from fistalarm.screens import appkit_frames_to_targets
+
+        # 副屏在主屏下方:AppKit y 为负;CG 坐标应为 y=1080(主屏下方)
+        targets = appkit_frames_to_targets([(0, 0, 1920, 1080), (0, -900, 1600, 900)])
+        assert targets == [win(0, 0, 1920, 1080), win(0, 1080, 1600, 900)]
+
+    def test_secondary_above_primary(self) -> None:
+        from fistalarm.screens import appkit_frames_to_targets
+
+        targets = appkit_frames_to_targets([(0, 0, 1920, 1080), (0, 1080, 1920, 1080)])
+        assert targets == [win(0, 0, 1920, 1080), win(0, -1080, 1920, 1080)]
+
+    def test_empty(self) -> None:
+        from fistalarm.screens import appkit_frames_to_targets
+
+        assert appkit_frames_to_targets([]) == []
+
+
+class TestMacPairingEndToEnd:
+    def test_vertical_stack_pairs_correctly_after_conversion(self) -> None:
+        """AppKit 坐标(左下原点)转换后,上下排列的多屏能正确配对截图。"""
+        from fistalarm.screens import appkit_frames_to_targets
+
+        # 主屏 1920x1080;副屏在下方(AppKit y=-900)
+        targets = appkit_frames_to_targets([(0, 0, 1920, 1080), (0, -900, 1600, 900)])
+        shots = [
+            shot(0, 0, 1920, 1080, primary=True, path=Path("main.png")),
+            shot(0, 1080, 1600, 900, path=Path("below.png")),
+        ]
+        pairs = pair_shots_with_windows(shots, targets)
+        assert pairs == [(shots[0], targets[0]), (shots[1], targets[1])]

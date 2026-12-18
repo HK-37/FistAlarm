@@ -94,3 +94,61 @@ class TestAvailability:
         auto = _auto(available=False)
         auto.enable()
         assert auto.is_enabled() is False
+
+
+class TestLaunchAgentBackend:
+    """macOS 的 LaunchAgent plist 后端。"""
+
+    def test_set_writes_plist_and_get_reads_it_back(self, tmp_path) -> None:
+        from fistalarm.autostart import BUNDLE_ID, _LaunchAgentRegistry
+
+        reg = _LaunchAgentRegistry(tmp_path / "com.hk37.fistalarm.plist")
+        reg.set("FistAlarm", "/Applications/FistAlarm.app/Contents/MacOS/FistAlarm")
+
+        import plistlib
+
+        with (tmp_path / "com.hk37.fistalarm.plist").open("rb") as handle:
+            data = plistlib.load(handle)
+        assert data["Label"] == BUNDLE_ID
+        assert data["ProgramArguments"] == [
+            "/Applications/FistAlarm.app/Contents/MacOS/FistAlarm"
+        ]
+        assert data["RunAtLoad"] is True
+        assert reg.get("FistAlarm") == "/Applications/FistAlarm.app/Contents/MacOS/FistAlarm"
+
+    def test_delete_removes_plist(self, tmp_path) -> None:
+        from fistalarm.autostart import _LaunchAgentRegistry
+
+        reg = _LaunchAgentRegistry(tmp_path / "launch.plist")
+        reg.set("FistAlarm", "/Applications/FistAlarm.app/Contents/MacOS/FistAlarm")
+        reg.delete("FistAlarm")
+        assert not (tmp_path / "launch.plist").exists()
+        assert reg.get("FistAlarm") is None
+
+    def test_delete_when_missing_is_noop(self, tmp_path) -> None:
+        from fistalarm.autostart import _LaunchAgentRegistry
+
+        reg = _LaunchAgentRegistry(tmp_path / "nope.plist")
+        reg.delete("FistAlarm")
+        assert reg.get("FistAlarm") is None
+
+    def test_broken_plist_reads_as_disabled(self, tmp_path) -> None:
+        from fistalarm.autostart import _LaunchAgentRegistry
+
+        path = tmp_path / "broken.plist"
+        path.write_text("not a plist")
+        reg = _LaunchAgentRegistry(path)
+        assert reg.get("FistAlarm") is None
+
+    def test_autostart_works_with_launch_agent_backend(self, tmp_path) -> None:
+        from fistalarm.autostart import _LaunchAgentRegistry
+
+        auto = AutoStart(
+            registry=_LaunchAgentRegistry(tmp_path / "launch.plist"),
+            launch_command=lambda: "/Applications/FistAlarm.app/Contents/MacOS/FistAlarm",
+            available=True,
+        )
+        auto.enable()
+        assert auto.is_enabled() is True
+        auto.disable()
+        assert auto.is_enabled() is False

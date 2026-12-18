@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from .screens import CaptureShot
@@ -13,6 +14,58 @@ from .screens import CaptureShot
 
 class CaptureError(RuntimeError):
     """截图失败。调用方应降级为纯黑背景,而不是取消本次提醒。"""
+
+
+def screen_permission_granted() -> bool | None:
+    """macOS 是否已获得屏幕录制权限。非 macOS 返回 None(不适用)。"""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import Quartz  # type: ignore[import-untyped]
+
+        return bool(Quartz.CGPreflightScreenCaptureAccess())
+    except Exception:
+        return None
+
+
+def request_screen_permission() -> bool:
+    """macOS:请求屏幕录制权限(首次会弹系统授权框)。返回当前是否已授权。"""
+    if sys.platform != "darwin":
+        return True
+    try:
+        import Quartz  # type: ignore[import-untyped]
+
+        return bool(Quartz.CGRequestScreenCaptureAccess())
+    except Exception:
+        return False
+
+
+# 本进程是否已经触发过一次系统授权请求(弹窗每次进程弹一次就够)
+_PERMISSION_REQUESTED = False
+
+
+def _require_screen_permission() -> None:
+    """macOS 未授权屏幕录制时主动失败。
+
+    没授权时 mss 不一定抛异常,可能只截到桌面壁纸(没有窗口)——不拦的话
+    会静默播放一张"错误的碎屏图"。宁可这里明确失败,让调用方降级纯黑。
+
+    另外:macOS 只有程序**请求**过屏幕录制权限,才会出现在系统设置的列表里。
+    只静默检查的话,用户到列表里根本找不到本程序。所以首次发现未授权时
+    调一次 CGRequestScreenCaptureAccess:弹出系统授权提示,并把程序登记进列表。
+    """
+    global _PERMISSION_REQUESTED
+    if screen_permission_granted() is False:
+        if not _PERMISSION_REQUESTED:
+            _PERMISSION_REQUESTED = True
+            try:
+                request_screen_permission()
+            except Exception:
+                pass
+        raise CaptureError(
+            "没有屏幕录制权限：请到「系统设置 → 隐私与安全性 → 屏幕录制」"
+            "里勾选本程序（从终端运行是终端/编辑器，打包后是 FistAlarm），然后重启程序"
+        )
 
 
 def capture_all_screens(dest_dir: Path) -> list[CaptureShot]:
@@ -28,6 +81,8 @@ def capture_all_screens(dest_dir: Path) -> list[CaptureShot]:
         import mss.tools  # type: ignore[import-untyped]
     except ImportError as exc:
         raise CaptureError("未安装 mss,无法截屏") from exc
+
+    _require_screen_permission()
 
     dest_dir = Path(dest_dir)
     try:
@@ -75,6 +130,8 @@ def capture_primary_screen(dest: Path) -> Path:
         import mss.tools  # type: ignore[import-untyped]
     except ImportError as exc:
         raise CaptureError("未安装 mss,无法截屏") from exc
+
+    _require_screen_permission()
 
     try:
         with mss.mss() as sct:

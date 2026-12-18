@@ -137,3 +137,26 @@ def test_kill_webview_children_of_gives_up_after_timeout(monkeypatch) -> None:
 def test_webview_children_of_empty_on_non_windows(monkeypatch) -> None:
     monkeypatch.setattr(procutil.sys, "platform", "linux")
     assert procutil.webview_children_of(1234) == set()
+
+
+class TestSingleInstanceDarwin:
+    def test_acquire_then_second_acquire_fails(self, tmp_path, monkeypatch) -> None:
+        """macOS 用 flock:同一个锁名第二次获取应失败(已有一实例在跑)。"""
+        import sys
+
+        if sys.platform != "darwin":
+            import pytest
+
+            pytest.skip("仅在 macOS 上验证 flock 实现")
+        from fistalarm import store
+
+        monkeypatch.setattr(store, "default_data_dir", lambda: tmp_path)
+        monkeypatch.setattr(procutil, "_SINGLE_INSTANCE_HANDLE", None)
+
+        assert procutil.acquire_single_instance("FistAlarm.Test.Lock") is True
+        assert procutil.acquire_single_instance("FistAlarm.Test.Lock") is False
+        assert procutil.single_instance_owner_pid("FistAlarm.Test.Lock") is not None
+
+    def test_non_windows_non_darwin_does_not_block(self, monkeypatch) -> None:
+        monkeypatch.setattr(procutil.sys, "platform", "linux")
+        assert procutil.acquire_single_instance("anything") is True

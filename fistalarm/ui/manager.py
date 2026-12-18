@@ -11,6 +11,7 @@ GUI 事件循环。托盘(pystray)本身也有一个事件循环。若在托盘�
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from ..paths import resource
@@ -144,17 +145,56 @@ class _ManagerApi:
         return {"available": auto.available, "enabled": auto.is_enabled()}
 
     def set_autostart(self, enabled: bool) -> dict:
-        """开/关开机自启(写当前用户注册表 Run 键)。"""
+        """开/关开机自启(Windows 写注册表 Run 键,macOS 写 LaunchAgent)。"""
         from ..autostart import AutoStart
 
         auto = AutoStart()
         if not auto.available:
-            return {"ok": False, "error": "开机自启仅在打包成 exe 后可用"}
+            return {"ok": False, "error": "开机自启仅在打包安装后可用"}
         try:
             auto.set(bool(enabled))
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "enabled": auto.is_enabled()}
+
+    def get_screen_permission(self) -> dict:
+        """macOS 屏幕录制权限状态。其他平台 applicable=False。"""
+        from .. import capture
+
+        granted = capture.screen_permission_granted()
+        return {
+            "applicable": granted is not None,
+            "granted": bool(granted),
+            "platform": sys.platform,
+        }
+
+    def request_screen_permission(self) -> dict:
+        """macOS:弹出系统的屏幕录制授权框,并把应用加入权限列表。"""
+        from .. import capture
+
+        try:
+            granted = capture.request_screen_permission()
+            return {"ok": True, "granted": bool(granted)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_screen_permission_settings(self) -> dict:
+        """打开「系统设置 → 隐私与安全性 → 屏幕录制」页面(macOS)。"""
+        if sys.platform != "darwin":
+            return {"ok": False, "error": "仅 macOS 可用"}
+        import subprocess
+
+        try:
+            subprocess.Popen(
+                [
+                    "open",
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                ],
+                close_fds=True,
+            )
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def status_text(self) -> str:
         """状态栏:独立进程里没有 runner 统计,显示闹钟条数与数据文件位置。"""

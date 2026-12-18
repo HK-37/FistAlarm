@@ -21,7 +21,7 @@
   body {
     background: var(--bg);
     color: var(--ink);
-    font-family: "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
     font-size: 14px;
     padding: 22px;
     min-height: 100vh;
@@ -92,6 +92,19 @@
   #default-hint {
     align-self: center; font-size: 12px; color: var(--ink-dim); min-width: 48px;
   }
+
+  /* macOS 屏幕录制权限提示条。只在未授权时显示 */
+  #permission-bar {
+    display: none;
+    align-items: center; gap: 12px;
+    margin-bottom: 14px; padding: 10px 14px;
+    background: rgba(255, 77, 61, 0.12);
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  #permission-bar.show { display: flex; }
+  #permission-bar span { flex: 1; color: var(--ink); }
 
   /* 表单弹层 */
   #overlay {
@@ -190,6 +203,11 @@
     <h1>拳头闹钟</h1>
     <span id="status">就绪</span>
   </header>
+
+  <div id="permission-bar">
+    <span>还没有「屏幕录制」权限：到点时截不到桌面，会退回纯黑背景。授权后需要重启本程序。</span>
+    <button class="primary" id="btn-permission">去授权</button>
+  </div>
 
   <table>
     <thead>
@@ -753,8 +771,28 @@ async function loadDefaultMessage() {
   const auto = await pywebview.api.get_autostart();
   autostartInput.checked = !!auto.enabled;
   autostartInput.disabled = !auto.available;
-  autostartText.textContent = auto.available ? "开机时自动启动" : "打包成 exe 后可用";
+  autostartText.textContent = auto.available ? "开机时自动启动" : "打包安装后可用";
 }
+
+// macOS 屏幕录制权限:未授权时显示提示条,点「去授权」弹系统授权框并打开设置页
+async function loadScreenPermission() {
+  const bar = document.getElementById("permission-bar");
+  try {
+    const perm = await pywebview.api.get_screen_permission();
+    bar.classList.toggle("show", !!perm.applicable && !perm.granted);
+  } catch (err) {
+    bar.classList.remove("show");
+  }
+}
+document.getElementById("btn-permission").addEventListener("click", async () => {
+  try {
+    await pywebview.api.request_screen_permission();
+    await pywebview.api.open_screen_permission_settings();
+  } catch (err) {
+    defaultHint.textContent = "打开权限设置失败";
+    setTimeout(() => { defaultHint.textContent = ""; }, 2500);
+  }
+});
 // 勾选即时生效(直接写注册表),不跟「保存」按钮走
 autostartInput.addEventListener("change", async () => {
   const result = await pywebview.api.set_autostart(autostartInput.checked);
@@ -791,6 +829,7 @@ buildIntervalPresets();
 function loadData() {
   refresh();
   loadDefaultMessage();
+  loadScreenPermission();
 }
 
 if (window.pywebview) {

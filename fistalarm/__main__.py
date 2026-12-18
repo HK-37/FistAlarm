@@ -206,15 +206,14 @@ def _run_check_update() -> int:
 
 
 def _update_error_box(message: str) -> None:
-    """替换失败时的提示。exe 没有控制台,不弹框用户就永远不知道。"""
+    """替换失败时的提示。打包后没有控制台,不弹框用户就永远不知道。"""
     try:
-        import ctypes
+        from .dialog import message_box
 
-        ctypes.windll.user32.MessageBoxW(
-            None,
-            f"自动更新没有完成:{message}\n\n旧版本仍可正常使用。",
+        message_box(
             "拳头闹钟 - 更新失败",
-            0x10 | 0x40000,  # MB_ICONERROR | MB_TOPMOST
+            f"自动更新没有完成:{message}\n\n旧版本仍可正常使用。",
+            False,
         )
     except Exception:
         pass

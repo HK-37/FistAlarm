@@ -14,6 +14,10 @@ dependencies = [
     "pystray>=0.19",
     "mss>=9.0",
     "Pillow>=10.0",
+    "pyobjc-core>=9.0; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa>=9.0; sys_platform == 'darwin'",
+    "pyobjc-framework-WebKit>=9.0; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz>=9.0; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]
@@ -30,7 +34,7 @@ packages = ["fistalarm", "fistalarm.ui"]
 version = { attr = "fistalarm.__version__" }
 
 [tool.setuptools.package-data]
-"fistalarm.ui" = ["*.html", "assets/*.png"]
+"fistalarm.ui" = ["*.html", "assets/*.png", "assets/*.icns"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

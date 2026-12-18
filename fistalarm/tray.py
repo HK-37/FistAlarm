@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -404,17 +405,37 @@ class TrayApp:
 
 
 def win_message_box(title: str, message: str, ask: bool) -> bool:
-    """Windows 自带消息框,置顶显示。ask=True 时是"是/否",返回是否点了"是"。
+    """保留旧名字(测试/调用方兼容),实际按平台分发到 dialog.message_box。"""
+    from .dialog import message_box
 
-    会阻塞调用它的线程,所以只在检查更新的后台线程里调,不卡托盘。
-    """
-    import ctypes
+    return message_box(title, message, ask)
 
-    MB_YESNO, MB_ICONINFORMATION, MB_ICONQUESTION = 0x4, 0x40, 0x20
-    MB_TOPMOST, MB_SETFOREGROUND, IDYES = 0x40000, 0x10000, 6
-    flags = MB_TOPMOST | MB_SETFOREGROUND
-    flags |= (MB_YESNO | MB_ICONQUESTION) if ask else MB_ICONINFORMATION
-    return ctypes.windll.user32.MessageBoxW(None, message, title, flags) == IDYES
+
+def _call_on_main_thread(func) -> None:
+    """把 UI 操作派到主线程。macOS 的 AppKit 必须在主线程改菜单/停循环。"""
+    if sys.platform == "darwin":
+        try:
+            from PyObjCTools import AppHelper
+
+            AppHelper.callAfter(func)
+            return
+        except Exception:
+            pass
+    func()
+
+
+def _hide_macos_dock_icon() -> None:
+    """macOS 托盘模式不占 Dock:设成 Accessory(只有菜单栏图标)。"""
+    if sys.platform != "darwin":
+        return
+    try:
+        import AppKit  # type: ignore[import-untyped]
+
+        AppKit.NSApplication.sharedApplication().setActivationPolicy_(
+            AppKit.NSApplicationActivationPolicyAccessory
+        )
+    except Exception as exc:
+        tray_log(f"隐藏 Dock 图标失败：{exc!r}")
 
 
 def run_tray(store: AlarmStore | None = None) -> int:
@@ -482,20 +503,22 @@ def run_tray(store: AlarmStore | None = None) -> int:
     icon = pystray.Icon(ICON_NAME, _make_icon_image(), "拳头闹钟", menu)
     app.notifier = lambda title, message: icon.notify(message, title)
     app.dialog = win_message_box
-    app.on_update_changed = icon.update_menu
+    app.on_update_changed = lambda: _call_on_main_thread(icon.update_menu)
 
-    # 自动更新:打包后才有可替换的 exe;源码运行时保持 update_applier=None,
+    # 自动更新:打包后才有可替换的目标;源码运行时保持 update_applier=None,
     # 菜单退回"点击下载"、点开浏览器。
-    target = installer.current_exe()
+    # Windows 的目标是 exe 本身,macOS 是整个 .app 包。
+    target = installer.current_target()
     if target is not None:
         app.update_applier = lambda path: installer.spawn_applier(
             path, target, os.getpid()
         )
-        app.quit_app = lambda: (app.stop(), icon.stop())
+        app.quit_app = lambda: (app.stop(), _call_on_main_thread(icon.stop))
         # 上一次更新留下的 .old/.new:能跑到这里说明新版没崩,备份可以清了
         installer.cleanup_leftovers(target)
         installer.cleanup_downloads()
 
+    _hide_macos_dock_icon()
     app.start_update_checker()
     icon.run()
     return 0

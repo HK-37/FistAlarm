@@ -402,3 +402,23 @@ class TestPreserveUnknownFields:
         saved = json.loads(path.read_text(encoding="utf-8"))["alarms"][0]
         assert saved["time"] == "10:00"
         assert saved["future_field"] == {"a": 1}
+
+
+class TestDefaultDataDir:
+    def test_windows_uses_appdata(self, monkeypatch, tmp_path) -> None:
+        import sys
+
+        from fistalarm import store
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        assert store.default_data_dir() == tmp_path / "FistAlarm"
+
+    def test_macos_uses_application_support(self, monkeypatch, tmp_path) -> None:
+        import sys
+
+        from fistalarm import store
+
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(store.Path, "home", classmethod(lambda cls: tmp_path))
+        assert store.default_data_dir() == tmp_path / "Library" / "Application Support" / "FistAlarm"

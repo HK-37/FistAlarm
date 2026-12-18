@@ -16,7 +16,9 @@ API 匿名调用按出口 IP 限每小时 60 次,公司网络出口 IP 是共用
 """
 from __future__ import annotations
 
+import platform as platform_module
 import re
+import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -30,12 +32,33 @@ REPO = "HK-37/FistAlarm"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 LATEST_URL = f"{RELEASES_URL}/latest"
 
-# 发版时上传的资产必须叫这个名字,`releases/latest/download/<名字>` 才能取到。
+# Windows 的资产名(老版本客户端只认这个名字,不能改)。
 ASSET_NAME = "FistAlarm.exe"
 LATEST_ASSET_URL = f"{RELEASES_URL}/latest/download/{ASSET_NAME}"
 
-# 真实安装包几十 MB;比这还小的一定不是 exe(比如 GitHub 的 404 页面)。
+# 真实安装包几十 MB;比这还小的一定不是安装包(比如 GitHub 的 404 页面)。
 MIN_EXE_BYTES = 1 << 20
+
+
+def asset_name(
+    platform: str | None = None, machine: str | None = None
+) -> str:
+    """当前平台对应的发布资产名。
+
+    Windows: FistAlarm.exe(与历史版本一致,不能改名)
+    macOS:   FistAlarm-macOS-arm64.zip / FistAlarm-macOS-x64.zip(按 CPU 架构分)
+    """
+    plat = platform or sys.platform
+    if plat == "darwin":
+        arch = machine or platform_module.machine()
+        if arch in ("arm64", "aarch64"):
+            return "FistAlarm-macOS-arm64.zip"
+        return "FistAlarm-macOS-x64.zip"
+    return ASSET_NAME
+
+
+def latest_asset_url(name: str | None = None) -> str:
+    return f"{RELEASES_URL}/latest/download/{name or asset_name()}"
 
 _TAG_RE = re.compile(r"/releases/tag/([^/?#]+)$")
 _VERSION_RE = re.compile(r"v?(\d+(?:\.\d+)*)")
@@ -145,44 +168,56 @@ def _open_stream(url: str, timeout: float) -> BinaryIO:
 
 
 def looks_like_exe(head: bytes, size: int) -> bool:
-    """MZ 头 + 大小够大,才算拿到的是安装包。
+    """MZ 头 + 大小够大,才算拿到的是 Windows 安装包。
 
     没有签名,校验不了内容;这里只挡"下载到的是错误页/半截文件"这类事故。
     """
     return head[:2] == b"MZ" and size >= MIN_EXE_BYTES
 
 
+def looks_like_installer(head: bytes, size: int, name: str) -> bool:
+    """按资产类型校验下载到的文件:Windows 是 PE(exe),macOS 是 zip。"""
+    if size < MIN_EXE_BYTES:
+        return False
+    if name.lower().endswith(".zip"):
+        return head[:4] == b"PK\x03\x04"
+    return head[:2] == b"MZ"
+
+
 def download_update(
     dest_dir: Path,
     *,
+    asset: str | None = None,
     open_stream: Callable[[str, float], BinaryIO] | None = None,
     timeout: float = 120.0,
     chunk_size: int = 1 << 16,
 ) -> Path:
-    """把最新正式版的 exe 下载到 dest_dir,返回文件路径。失败抛 UpdateError。
+    """把最新正式版的安装包下载到 dest_dir,返回文件路径。失败抛 UpdateError。
 
     先写 `<名字>.part`,校验通过再改名——中途断网/被掐断不会留下一个
     "看起来像安装包"的半成品。
     """
     opener = open_stream or _open_stream
+    name = asset or asset_name()
+    url = latest_asset_url(name)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / ASSET_NAME
+    dest = dest_dir / name
     part = dest.with_name(dest.name + ".part")
 
     head = b""
     total = 0
     try:
-        with opener(LATEST_ASSET_URL, timeout) as resp, part.open("wb") as out:
+        with opener(url, timeout) as resp, part.open("wb") as out:
             while chunk := resp.read(chunk_size):
-                if not head:
-                    head = chunk[:2]
+                if len(head) < 4:
+                    head += chunk[: 4 - len(head)]
                 out.write(chunk)
                 total += len(chunk)
     except Exception as exc:
         part.unlink(missing_ok=True)
         raise UpdateError(str(exc) or exc.__class__.__name__) from exc
 
-    if not looks_like_exe(head, total):
+    if not looks_like_installer(head, total, name):
         part.unlink(missing_ok=True)
         raise UpdateError("下载到的不是有效的安装包")
 

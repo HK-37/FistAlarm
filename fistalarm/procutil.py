@@ -12,6 +12,7 @@ pywebview 在 Windows 上用 WebView2,它会派生多个 msedgewebview2.exe 子�
 仅 Windows 有效(本程序本就是 Windows 专用);其他平台下所有函数都是空操作。
 """
 
+import os
 import subprocess
 import sys
 import time
@@ -181,14 +182,25 @@ def kill_webview_children_of(pid: int, wait_seconds: float = 3.0) -> set[int]:
 _SINGLE_INSTANCE_HANDLE = None
 
 
+def _lock_file(name: str):
+    """单实例锁文件的位置(macOS 用)。放在数据目录,按名字区分不同锁。"""
+    from .store import default_data_dir
+
+    safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
+    return default_data_dir() / f"{safe}.lock"
+
+
 def acquire_single_instance(name: str) -> bool:
     """单实例锁。抢到返回 True;已有同名实例在跑返回 False。
 
-    用 Windows 命名 mutex:进程退出时系统自动释放,不留残留锁文件
-    (锁文件方案怕崩溃后残留导致再也开不起来)。句柄存模块全局,防止被 GC
-    提前释放——必须活到进程结束。非 Windows 一律返回 True(不拦)。
+    Windows 用命名 mutex:进程退出时系统自动释放,不留残留锁文件。
+    macOS 用 flock:锁文件可以残留(里面存 PID),但文件锁随进程退出自动释放,
+    不会因为上次崩溃而再也打不开。句柄存模块全局,防止被 GC 提前释放。
+    其他平台一律返回 True(不拦)。
     """
     global _SINGLE_INSTANCE_HANDLE
+    if sys.platform == "darwin":
+        return _acquire_flock(name)
     if sys.platform != "win32":
         return True
     try:
@@ -205,6 +217,41 @@ def acquire_single_instance(name: str) -> bool:
         return True
     except Exception:
         return True
+
+
+def _acquire_flock(name: str) -> bool:
+    """macOS 单实例锁:对数据目录下的锁文件加非阻塞排他锁,并写入本进程 PID。"""
+    global _SINGLE_INSTANCE_HANDLE
+    try:
+        import fcntl
+
+        path = _lock_file(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()))
+        handle.flush()
+        _SINGLE_INSTANCE_HANDLE = handle  # 持有到进程结束,锁才会一直生效
+        return True
+    except Exception:
+        return True
+
+
+def single_instance_owner_pid(name: str) -> int | None:
+    """读取单实例锁文件里记录的持有者 PID(macOS)。没有或读不到返回 None。"""
+    if sys.platform != "darwin":
+        return None
+    try:
+        text = _lock_file(name).read_text(encoding="utf-8").strip()
+        return int(text) if text else None
+    except (OSError, ValueError):
+        return None
 
 
 class WebviewReaper:

@@ -44,8 +44,32 @@ def is_frozen() -> bool:
 
 
 def current_exe() -> Path | None:
-    """当前运行的 exe 路径;源码运行时 None。"""
+    """当前运行的 exe / 可执行文件路径;源码运行时 None。
+
+    macOS 打包后 sys.executable 指向 .app/Contents/MacOS/FistAlarm,
+    真正要替换的是外层 .app 目录——用 current_target() 拿。
+    """
     return Path(sys.executable) if is_frozen() else None
+
+
+def find_app_bundle(path: Path) -> Path | None:
+    """从给定路径向上找外层 .app 包(macOS)。找不到返回 None。"""
+    path = Path(path)
+    start = path if path.is_dir() else path.parent
+    for candidate in (start, *start.parents):
+        if candidate.suffix == ".app":
+            return candidate
+    return None
+
+
+def current_target() -> Path | None:
+    """自动更新要替换的目标:Windows 是 exe 本身,macOS 是 .app 包。"""
+    exe = current_exe()
+    if exe is None:
+        return None
+    if sys.platform == "darwin":
+        return find_app_bundle(exe)
+    return exe
 
 
 def update_dir() -> Path:
@@ -62,19 +86,67 @@ def backup_path(target: Path) -> Path:
 
 
 def apply_command(new_exe: Path, target: Path, wait_pid: int) -> list[str]:
-    """替换进程的命令行。新版 exe 也是本程序,靠这两个参数进"替换模式"。"""
+    """替换进程的命令行。新版程序也是本程序,靠这两个参数进"替换模式"。"""
     return [str(new_exe), APPLY_ARG, str(target), WAIT_ARG, str(wait_pid)]
 
 
+def extract_app_bundle(zip_path: Path, dest_dir: Path) -> Path:
+    """macOS:把下载的 zip 解压成 .app 包,返回 .app 路径。
+
+    用系统的 ditto 而不是 Python zipfile:zipfile 会丢可执行权限和符号链接,
+    解出来的 .app 可能起不来。ditto 完整保留 bundle 结构。
+    """
+    dest_dir = Path(dest_dir)
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        ["ditto", "-x", "-k", str(zip_path), str(dest_dir)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise OSError(f"解压更新包失败：{result.stderr.strip() or result.returncode}")
+    apps = sorted(dest_dir.glob("*.app"))
+    if not apps:
+        raise OSError("更新包里没有找到 FistAlarm.app")
+    return apps[0]
+
+
+def _app_executable(app: Path) -> Path:
+    """取 .app 包里的主可执行文件。"""
+    macos_dir = app / "Contents" / "MacOS"
+    preferred = macos_dir / "FistAlarm"
+    if preferred.exists():
+        return preferred
+    candidates = sorted(p for p in macos_dir.iterdir() if p.is_file()) if macos_dir.is_dir() else []
+    if not candidates:
+        raise OSError(f"应用包里找不到可执行文件：{app}")
+    return candidates[0]
+
+
 def spawn_applier(
-    new_exe: Path,
+    new_package: Path,
     target: Path,
     wait_pid: int,
     popen: Callable[..., object] = subprocess.Popen,
 ) -> None:
-    """拉起替换进程。它必须活过本进程的退出,所以要 detached。"""
+    """拉起替换进程。它必须活过本进程的退出,所以要 detached。
+
+    Windows:new_package 就是新版 exe,直接拉起。
+    macOS:new_package 是下载的 zip,先解压出 .app,再拉起里面的可执行文件。
+    """
+    if sys.platform == "darwin":
+        new_app = extract_app_bundle(new_package, update_dir() / "extracted")
+        binary = _app_executable(new_app)
+        popen(
+            apply_command(binary, target, wait_pid),
+            close_fds=True,
+            start_new_session=True,
+        )
+        return
     popen(
-        apply_command(new_exe, target, wait_pid),
+        apply_command(new_package, target, wait_pid),
         close_fds=True,
         creationflags=_DETACHED | _NO_WINDOW if sys.platform == "win32" else 0,
     )
@@ -134,6 +206,36 @@ def install_staged(new_exe: Path, target: Path) -> Path:
     return target
 
 
+def install_staged_app(new_app: Path, target: Path) -> Path:
+    """macOS:用新版 .app 包整个替换旧 .app。任何一步失败都抛异常。
+
+    target 和 new_app 都是 .app 目录。先拷到 target 旁边的 .new(与 target 同盘,
+    rename 才可靠),再把旧的改名为 .old,最后 .new 就位。
+    """
+    staged = staging_path(target)
+    backup = backup_path(target)
+    _remove(staged)
+    shutil.copytree(new_app, staged, symlinks=True)
+
+    if target.exists():
+        _remove(backup)
+        os.replace(target, backup)
+
+    os.replace(staged, target)
+    return target
+
+
+def _remove(path: Path) -> None:
+    """删文件或目录;不存在就算了。"""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def cleanup_leftovers(target: Path | None) -> None:
     """删掉上次更新留下的 .old / .new / .part。
 
@@ -147,22 +249,16 @@ def cleanup_leftovers(target: Path | None) -> None:
         staging_path(target),
         target.with_name(target.name + ".part"),
     ):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _remove(path)
 
 
 def cleanup_downloads() -> None:
-    """清空下载目录。替换进程自己删不掉正在运行的 exe,所以留到下次启动再清。"""
+    """清空下载目录。替换进程自己删不掉正在运行的程序,所以留到下次启动再清。"""
     directory = update_dir()
     if not directory.is_dir():
         return
     for path in directory.iterdir():
-        try:
-            path.unlink()
-        except OSError:
-            pass
+        _remove(path)
     try:
         directory.rmdir()
     except OSError:
@@ -180,12 +276,23 @@ def apply_update(
     """替换进程的主体:等旧进程 → 换上新版 → 拉起它。失败一律抛异常。"""
     if wait_pid > 0:
         wait(wait_pid)
-    install_staged(new_exe, target)
+    if sys.platform == "darwin" and target.suffix == ".app":
+        new_app = find_app_bundle(new_exe)
+        if new_app is None:
+            raise OSError(f"找不到新版本的 .app 包：{new_exe}")
+        install_staged_app(new_app, target)
+    else:
+        install_staged(new_exe, target)
     (launch or _launch)(target)
     cleanup_new_exe(new_exe)
 
 
 def _launch(path: Path) -> None:
+    if sys.platform == "darwin" and path.suffix == ".app":
+        # 通过 LaunchServices 拉起整个 .app;直接 exec 里面的可执行文件也可以,
+        # 但 open 更接近用户双击的行为,菜单栏/Dock 图标状态也正常。
+        subprocess.Popen(["open", "-n", str(path)], close_fds=True)
+        return
     subprocess.Popen([str(path)], close_fds=True)
 
 

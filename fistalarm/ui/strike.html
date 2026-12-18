@@ -25,7 +25,7 @@
     /* 播放模式下不该出现任何文本选择光标或滚动条 */
     user-select: none;
     cursor: none;
-    font-family: "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
   }
 
   #stage { position: fixed; inset: 0; z-index: 0; }
@@ -117,6 +117,7 @@
     color: var(--ink);
     cursor: pointer;
     backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
   }
   button:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.32); }

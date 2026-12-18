@@ -280,9 +280,11 @@ MANAGER_WINDOW_TITLE = "拳头闹钟 — 管理"
 def _activate_existing_manager() -> bool:
     """若管理窗口已开着,把它拉到前台并返回 True;没有则返回 False。
 
-    用 Win32 FindWindow 按标题找窗口——不依赖 psutil,打包后也可靠。
-    非 Windows 直接返回 False(退化为每次新开)。
+    Windows 用 Win32 FindWindow 按标题找窗口。
+    macOS 从单实例锁文件读持有者 PID,再用 NSRunningApplication 激活那个进程。
     """
+    if sys.platform == "darwin":
+        return _activate_manager_mac()
     if sys.platform != "win32":
         return False
     try:
@@ -297,6 +299,24 @@ def _activate_existing_manager() -> bool:
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)
         user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
+def _activate_manager_mac() -> bool:
+    from .procutil import single_instance_owner_pid
+
+    pid = single_instance_owner_pid("FistAlarm.Manager.SingleInstance")
+    if not pid:
+        return False
+    try:
+        import AppKit  # type: ignore[import-untyped]
+
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is None:
+            return False
+        app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
         return True
     except Exception:
         return False
