@@ -156,26 +156,34 @@ python -m pytest tests/ -q
 
 ## 发布新版本
 
-检查更新是拿 GitHub 上**最新正式版的 tag** 和程序里的 `__version__` 比较,所以发版要按下面的顺序:
+打包和上传由 GitHub Actions 完成([.github/workflows/release.yml](.github/workflows/release.yml)),
+不需要本机有 Windows 或 Mac:
 
 1. 改 `fistalarm/__init__.py` 里的 `__version__`(版本号只在这一处写,`pyproject.toml` 自动读取)
-2. `python -m pytest tests/ -q` 全部通过
-3. `python -m PyInstaller FistAlarm.spec --noconfirm` 打包出 `dist/FistAlarm.exe`
-4. 提交代码,打 tag 并推送:`git tag -a vX.Y.Z -m "vX.Y.Z"` → `git push origin vX.Y.Z`
-5. 在 GitHub 上 Draft a new release:选刚推的 tag,上传 `dist/FistAlarm.exe`,Release label 选 **None**
+2. `python -m pytest tests/ -q` 全部通过;改了动画/播放器的,在对应平台真机上 `--test` 看一眼
+3. 提交,打 tag 并推送:`git tag -a vX.Y.Z -m "一句话说明"` → `git push origin master vX.Y.Z`
+   (tag 注释的这句话会成为 Release 标题「拳头闹钟 vX.Y.Z —— 一句话说明」)
 
-tag 必须是 `v` 加纯数字(如 `v0.2.0`)。不要勾选 Pre-release:GitHub 不把预发布版当作"最新版",用户就收不到提醒。
+推送 tag 后工作流自动:核对 tag 与 `__version__` 一致 → Windows / macOS 各跑一遍测试 →
+三个平台分别打包 → 建草稿 Release、上传全部安装包 → 转正式并设为 Latest。
+任何一步失败,Release 都停留在草稿或根本不创建,用户看不到这个版本。
 
-上传的资产名是固定的(自动更新按 `releases/latest/download/<资产名>` 取文件):
+已推送的 tag 想重新发布,可在 Actions 页面手动运行「发布」工作流,填入 tag。
 
-- Windows:`FistAlarm.exe`(老版本客户端只认这个名字,不能改)
+tag 必须是 `v` 加纯数字(如 `v0.7.1`)。不要标 Pre-release:GitHub 不把预发布版当作"最新版",用户就收不到提醒。
+
+资产名是自动更新的契约(客户端按 `releases/latest/download/<资产名>` 取文件),不能改:
+
+- Windows:`FistAlarm.exe`(老版本客户端只认这个名字)
 - macOS Apple Silicon:`FistAlarm-macOS-arm64.zip`
-- macOS Intel:`FistAlarm-macOS-x64.zip`
+- macOS Intel:`FistAlarm-macOS-x64.zip`(在 Apple Silicon 构建机上交叉打包;这一步失败不阻断发布)
 
-macOS 的 zip 用 `tools/build_macos.py` 生成,里面是 `FistAlarm.app`。
+客户端发现新版本后,会先确认新版本里有**本平台**的安装包,没有就当作已是最新——
+某个平台晚发或打包失败,这个平台的用户不会看到一个永远下载失败的更新提示。
 
-检查更新只访问 `https://github.com/HK-37/FistAlarm/releases/latest`,发现新版时再访问
-`.../releases/latest/download/FistAlarm.exe` 下载,不上传任何闹钟数据。
+本机手动打包(调试用)见上文「自己打包」。
+
+检查更新只访问 `https://github.com/HK-37/FistAlarm/releases/...` 下的跳转地址和安装包,不上传任何闹钟数据。
 
 ## 素材说明
 

@@ -445,3 +445,41 @@ class TestAutoUpdate:
         assert "下载" in ns.app.update_menu_text()
         ns.app.run_update_check(manual=True)
         assert ns.opened == [True], "点了「是」还是去开下载页"
+
+
+class TestPlatformAssetGuard:
+    """新版本里没有本平台安装包时不提示更新(某个平台晚发不能坑这个平台的用户)。"""
+
+    LOC = "https://github.com/HK-37/FistAlarm/releases/tag/v9.9.9"
+
+    def test_update_when_asset_present(self) -> None:
+        seen: list[str] = []
+        result = updater.check_for_update(
+            current="0.7.0", fetch=lambda: self.LOC,
+            asset_check=lambda url: seen.append(url) or True,
+        )
+        assert result.status == "update"
+        assert seen == [updater.asset_url_for("v9.9.9")]
+
+    def test_latest_when_asset_missing(self) -> None:
+        result = updater.check_for_update(
+            current="0.7.0", fetch=lambda: self.LOC, asset_check=lambda url: False,
+        )
+        assert result.status == "latest"
+        assert result.latest == "v9.9.9"
+
+    def test_no_asset_check_when_not_newer(self) -> None:
+        called: list[str] = []
+        updater.check_for_update(
+            current="9.9.9", fetch=lambda: self.LOC,
+            asset_check=lambda url: called.append(url) or True,
+        )
+        assert called == [], "本地不比线上旧时不用多发一次请求"
+
+    def test_asset_url_is_pinned_to_tag(self) -> None:
+        assert updater.asset_url_for("v1.2.3", "FistAlarm.exe") == (
+            "https://github.com/HK-37/FistAlarm/releases/download/v1.2.3/FistAlarm.exe"
+        )
+        assert updater.asset_url_for("v1.2.3", "FistAlarm-macOS-arm64.zip").endswith(
+            "/download/v1.2.3/FistAlarm-macOS-arm64.zip"
+        )

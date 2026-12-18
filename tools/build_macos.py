@@ -35,9 +35,24 @@ def _arch_of(python: str) -> str:
     return "arm64" if out in ("arm64", "aarch64") else "x64"
 
 
+def _host_is_apple_silicon() -> bool:
+    """宿主是不是 Apple Silicon。
+
+    不能用 platform.machine():本脚本若由 x86_64 的 Python 运行(Rosetta 下),
+    它报告 x86_64。hw.optional.arm64 反映的是真实芯片,不受 Rosetta 影响。
+    """
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True
+        ).stdout.strip()
+        return out == "1"
+    except OSError:
+        return platform.machine() == "arm64"
+
+
 def _wrapper_dir_for_x64() -> str | None:
     """在 arm64 宿主上打 x64 包时,给经由 xcrun 的系统工具套 arm64 包装。"""
-    if platform.machine() != "arm64":
+    if not _host_is_apple_silicon():
         return None
     tmp = tempfile.mkdtemp(prefix="fistalarm-x64-tools-")
     for tool in ("lipo", "install_name_tool", "otool", "codesign"):

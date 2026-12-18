@@ -133,11 +133,40 @@ def fetch_latest_location(timeout: float = 10.0) -> str:
         raise
 
 
+def asset_url_for(tag: str, name: str | None = None) -> str:
+    """某个版本里本平台安装包的下载地址(按 tag 定位,不受 latest 变动影响)。"""
+    return f"{RELEASES_URL}/download/{tag}/{name or asset_name()}"
+
+
+def asset_exists(url: str, timeout: float = 10.0) -> bool:
+    """HEAD 一下安装包地址:跳转到下载服务器 = 存在,404 = 不存在。
+
+    其它网络异常一律当作存在(fail open):这里只是防「某个平台晚发」的保险,
+    不能因为一次网络抖动把真实的更新藏起来;真下载时还有文件头校验兜底。
+    """
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(
+        url, method="HEAD", headers={"User-Agent": f"FistAlarm/{__version__}"}
+    )
+    try:
+        with opener.open(req, timeout=timeout):
+            return True
+    except urllib.error.HTTPError as exc:
+        return exc.code != 404
+    except Exception:
+        return True
+
+
 def check_for_update(
     current: str = __version__,
     fetch: Callable[[], str] = fetch_latest_location,
+    asset_check: Callable[[str], bool] | None = None,
 ) -> CheckResult:
-    """比较线上最新正式版与本地版本。任何网络异常都归为 status="error"。"""
+    """比较线上最新正式版与本地版本。任何网络异常都归为 status="error"。
+
+    线上更新时还要确认新版本里有**本平台**的安装包;没有(某个平台晚发)就当作
+    已是最新——否则用户会看到一个永远下载失败的更新提示。
+    """
     try:
         location = fetch()
     except Exception as exc:  # 断网/超时/证书等,统一当"检查失败"
@@ -153,6 +182,9 @@ def check_for_update(
 
     remote, local = _padded(remote, local)
     if remote > local:
+        check = asset_check or asset_exists
+        if not check(asset_url_for(tag)):
+            return CheckResult("latest", latest=tag)
         return CheckResult("update", latest=tag, url=location)
     return CheckResult("latest", latest=tag)
 
