@@ -16,8 +16,10 @@ API 匿名调用按出口 IP 限每小时 60 次,公司网络出口 IP 是共用
 """
 from __future__ import annotations
 
+import os
 import platform as platform_module
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -115,9 +117,55 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# macOS 系统自带的根证书文件(由系统持续更新)。
+SYSTEM_CA_BUNDLE = "/etc/ssl/cert.pem"
+
+
+def choose_ca_fallback(
+    default_cafile: str | None,
+    default_capath: str | None,
+    *,
+    exists: Callable[[str], bool] = os.path.exists,
+) -> str | None:
+    """默认根证书路径不可用时,挑一个备用证书文件;返回 None 表示不用回退。
+
+    实际踩过:v0.7.1 的 Apple Silicon 包由 GitHub Actions 用 python.org 官方版
+    Python 打包,它的 OpenSSL 被编译成去 /Library/Frameworks/Python.framework/.../
+    etc/openssl/cert.pem 找根证书。构建机上有这个文件,用户机器上没有,
+    所有 HTTPS 请求都报 CERTIFICATE_VERIFY_FAILED。这时退回系统自带的
+    /etc/ssl/cert.pem。Windows 上用系统证书库,paths 里没有 cafile/capath,
+    系统也没有 /etc/ssl/cert.pem,自然不回退。
+    """
+    if default_cafile and exists(default_cafile):
+        return None
+    if default_capath and exists(default_capath):
+        return None
+    if exists(SYSTEM_CA_BUNDLE):
+        return SYSTEM_CA_BUNDLE
+    return None
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """HTTPS 请求用的证书上下文:默认根证书不可用时退回系统证书。"""
+    context = ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    fallback = choose_ca_fallback(paths.cafile, paths.capath)
+    if fallback is not None:
+        context.load_verify_locations(cafile=fallback)
+    return context
+
+
+def _https_opener() -> urllib.request.OpenerDirector:
+    """不跟随跳转、带上正确证书上下文的 opener。"""
+    return urllib.request.build_opener(
+        _NoRedirect,
+        urllib.request.HTTPSHandler(context=build_ssl_context()),
+    )
+
+
 def fetch_latest_location(timeout: float = 10.0) -> str:
     """请求 releases/latest,返回 GitHub 给的跳转地址。网络问题直接抛异常。"""
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = _https_opener()
     req = urllib.request.Request(
         LATEST_URL, method="HEAD", headers={"User-Agent": f"FistAlarm/{__version__}"}
     )
@@ -144,7 +192,7 @@ def asset_exists(url: str, timeout: float = 10.0) -> bool:
     其它网络异常一律当作存在(fail open):这里只是防「某个平台晚发」的保险,
     不能因为一次网络抖动把真实的更新藏起来;真下载时还有文件头校验兜底。
     """
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = _https_opener()
     req = urllib.request.Request(
         url, method="HEAD", headers={"User-Agent": f"FistAlarm/{__version__}"}
     )
@@ -196,7 +244,7 @@ def _open_stream(url: str, timeout: float) -> BinaryIO:
     req = urllib.request.Request(
         url, method="GET", headers={"User-Agent": f"FistAlarm/{__version__}"}
     )
-    return urllib.request.urlopen(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context())
 
 
 def looks_like_exe(head: bytes, size: int) -> bool:

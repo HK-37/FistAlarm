@@ -4,8 +4,11 @@
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from fistalarm import updater
 from fistalarm.updater import (
@@ -483,3 +486,89 @@ class TestPlatformAssetGuard:
         assert updater.asset_url_for("v1.2.3", "FistAlarm-macOS-arm64.zip").endswith(
             "/download/v1.2.3/FistAlarm-macOS-arm64.zip"
         )
+
+
+class TestSslCertificateFallback:
+    """macOS 根证书回退。
+
+    实际踩过:v0.7.1 的 Apple Silicon 包由 GitHub Actions 用 python.org 官方版
+    Python 打包,它的 OpenSSL 被编译成去 /Library/Frameworks/.../etc/openssl/cert.pem
+    找根证书。用户机器上没有这个文件,检查更新全报 CERTIFICATE_VERIFY_FAILED。
+    默认证书路径不可用时要退回系统自带的 /etc/ssl/cert.pem。
+    """
+
+    def test_default_cafile_usable_no_fallback(self) -> None:
+        assert updater.choose_ca_fallback(
+            "/default/cert.pem", None, exists=lambda p: p == "/default/cert.pem"
+        ) is None
+
+    def test_default_capath_usable_no_fallback(self) -> None:
+        assert updater.choose_ca_fallback(
+            "/missing/cert.pem", "/default/certs", exists=lambda p: p == "/default/certs"
+        ) is None
+
+    def test_fallback_to_system_bundle(self) -> None:
+        system = updater.SYSTEM_CA_BUNDLE
+        assert updater.choose_ca_fallback(
+            "/missing/cert.pem", "/missing/certs", exists=lambda p: p == system
+        ) == system
+
+    def test_no_fallback_when_nothing_exists(self) -> None:
+        assert updater.choose_ca_fallback(
+            "/missing/cert.pem", "/missing/certs", exists=lambda p: False
+        ) is None
+
+    def test_none_paths_windows_style(self) -> None:
+        """Windows 上 get_default_verify_paths 的 cafile/capath 可能是 None。"""
+        system = updater.SYSTEM_CA_BUNDLE
+        assert updater.choose_ca_fallback(
+            None, None, exists=lambda p: p == system
+        ) == system
+
+    @pytest.mark.skipif(
+        not os.path.exists(updater.SYSTEM_CA_BUNDLE),
+        reason="本机没有系统根证书文件(Windows)",
+    )
+    def test_build_context_loads_fallback_certs(self, monkeypatch) -> None:
+        """默认证书环境坏了(模拟 CI 包)时,上下文里仍要有可用根证书。"""
+        monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent/cert.pem")
+        monkeypatch.setenv("SSL_CERT_DIR", "/nonexistent/certs")
+        context = updater.build_ssl_context()
+        assert context.get_ca_certs(), "回退后必须加载到根证书,否则 HTTPS 仍会失败"
+
+    def test_open_stream_passes_ssl_context(self, monkeypatch) -> None:
+        sentinel = object()
+        captured = {}
+
+        def fake_urlopen(req, timeout=None, context=None):
+            captured["context"] = context
+            return object()
+
+        monkeypatch.setattr(updater, "build_ssl_context", lambda: sentinel)
+        monkeypatch.setattr(updater.urllib.request, "urlopen", fake_urlopen)
+        updater._open_stream("https://example.com/x.zip", 5.0)
+        assert captured["context"] is sentinel
+
+    def test_opener_uses_ssl_context(self, monkeypatch) -> None:
+        import urllib.request
+
+        sentinel = object()
+        captured = {}
+
+        def fake_build_opener(*handlers):
+            captured["handlers"] = handlers
+
+            class _Opener:
+                def open(self, *a, **kw):
+                    raise OSError("不该走到这里")
+
+            return _Opener()
+
+        monkeypatch.setattr(updater, "build_ssl_context", lambda: sentinel)
+        monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+        updater._https_opener()
+        https = [
+            h for h in captured["handlers"]
+            if isinstance(h, urllib.request.HTTPSHandler)
+        ]
+        assert https and https[0]._context is sentinel
