@@ -118,12 +118,28 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: 安装依赖
         run: python -m pip install -r requirements-dev.txt
+      - name: 导入签名证书
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: bash tools/import_macos_cert.sh
       - name: 打包
+        env:
+          FISTALARM_CODESIGN_IDENTITY: FistAlarm Code Signing
+          PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR: "1"
         run: python tools/build_macos.py
       - name: 检查产物架构
         run: |
           file dist/FistAlarm.app/Contents/MacOS/FistAlarm | grep -q arm64
           ls -l dist/FistAlarm-macOS-arm64.zip
+      - name: 检查签名
+        run: |
+          codesign --verify --deep --strict --verbose=2 dist/FistAlarm.app
+          codesign -dv --verbose=4 dist/FistAlarm.app 2>&1 | grep -q "Authority=FistAlarm Code Signing"
+          codesign -d -r - dist/FistAlarm.app 2>&1 | grep -qE "certificate (leaf|root)"
+      - name: 清理签名钥匙串
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/fistalarm-signing.keychain-db" || true
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-macos-arm64
@@ -148,12 +164,28 @@ jobs:
           /tmp/fa-venv-x64/bin/python -c "import platform; assert platform.machine() == 'x86_64', platform.machine()"
       - name: 在 x86_64 下跑测试
         run: /tmp/fa-venv-x64/bin/python -m pytest tests/ -q
+      - name: 导入签名证书
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: bash tools/import_macos_cert.sh
       - name: 打包
+        env:
+          FISTALARM_CODESIGN_IDENTITY: FistAlarm Code Signing
+          PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR: "1"
         run: /tmp/fa-venv-x64/bin/python tools/build_macos.py
       - name: 检查产物架构
         run: |
           file dist/FistAlarm.app/Contents/MacOS/FistAlarm | grep -q x86_64
           ls -l dist/FistAlarm-macOS-x64.zip
+      - name: 检查签名
+        run: |
+          codesign --verify --deep --strict --verbose=2 dist/FistAlarm.app
+          codesign -dv --verbose=4 dist/FistAlarm.app 2>&1 | grep -q "Authority=FistAlarm Code Signing"
+          codesign -d -r - dist/FistAlarm.app 2>&1 | grep -qE "certificate (leaf|root)"
+      - name: 清理签名钥匙串
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/fistalarm-signing.keychain-db" || true
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-macos-x64

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS 签名权限(entitlements)。
+
+  CI 用自签名证书签名时,PyInstaller 会启用强化运行时(runtime 选项)。
+  自签名证书没有 Team ID,强化运行时默认的库校验会拒绝加载包内的 Python
+  动态库(报 "different Team IDs")。关掉库校验后程序才能正常启动。
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

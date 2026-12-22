@@ -18,6 +18,13 @@ _version_ns: dict = {}
 exec((ROOT / "fistalarm" / "__init__.py").read_text(encoding="utf-8"), _version_ns)
 VERSION = _version_ns["__version__"]
 
+sys.path.insert(0, str(ROOT))
+from fistalarm.signing import codesign_identity, entitlements_file  # noqa: E402
+
+# CI 里通过环境变量传入自签名证书名;本地不设时为 None,PyInstaller 走 ad-hoc 签名。
+CODESIGN_IDENTITY = codesign_identity()
+ENTITLEMENTS_FILE = entitlements_file(CODESIGN_IDENTITY)
+
 IS_MAC = sys.platform == "darwin"
 
 datas = [
@@ -78,8 +85,8 @@ if IS_MAC:
         disable_windowed_traceback=False,
         argv_emulation=False,
         target_arch=None,
-        codesign_identity=None,
-        entitlements_file=None,
+        codesign_identity=CODESIGN_IDENTITY,
+        entitlements_file=ENTITLEMENTS_FILE,
     )
     coll = COLLECT(exe, a.binaries, a.datas, name="FistAlarm")
     app = BUNDLE(
